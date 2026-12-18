@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+from collections.abc import AsyncGenerator
 from importlib.resources import files
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
@@ -14,11 +15,17 @@ from guide.hub.core import Hub
 from guide.hub.observe import ObserverQueue, snapshot
 from guide.protocol import Envelope, EventType
 
+if TYPE_CHECKING:
+    from guide.session import SessionManager
+
 DEBUG_COMPONENT = "debugger"
 DEBUG_SOURCE = f"{DEBUG_COMPONENT}@dashboard"
 KNOWN_COMPONENTS = ("eye", "mouth")
 """常に図に出すコンポーネント。つながっていなければオフラインで表示する。"""
 DEBUG_SESSION = "debug"
+MAIN_SESSION = "main"
+KEYBOARD_SOURCE = "keyboard@dashboard"
+"""ダッシュボードの「話しかける」欄から打った文字の source。"""
 
 
 class DebugPublish(BaseModel):
@@ -31,8 +38,29 @@ class DebugPublish(BaseModel):
     payload: dict[str, Any] = {}
 
 
-def create_app(hub: Hub, *, debug: bool = False) -> FastAPI:
-    app = FastAPI(title="GUIDE nerve hub")
+class Say(BaseModel):
+    """文字で話しかける。PTT押下 → PTT離す → 文字起こし確定 の3つとして流す。"""
+
+    text: str
+    session_id: str | None = None
+    game: str | None = None
+
+
+def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None = None) -> FastAPI:
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        yield
+        if sessions is not None:
+            await sessions.aclose()
+
+    app = FastAPI(title="GUIDE nerve hub", lifespan=lifespan)
+    default_session = DEBUG_SESSION if debug else MAIN_SESSION
+
+    def _snapshot() -> dict[str, Any]:
+        snap = snapshot(hub)
+        snap["sessions"] = sessions.snapshot() if sessions is not None else []
+        return snap
+
     debuggers = 0  # デバッグモードで開いているダッシュボードの数
 
     async def _to_debugger(env: Envelope) -> None:
@@ -50,7 +78,34 @@ def create_app(hub: Hub, *, debug: bool = False) -> FastAPI:
             "debug_session": DEBUG_SESSION,
             "debug_component": DEBUG_COMPONENT,
             "known_components": list(KNOWN_COMPONENTS),
+            "default_session": default_session,
+            "head": (
+                {"name": sessions.head.name, "model": sessions.head.model}
+                if sessions is not None
+                else None
+            ),
         }
+
+    @app.post("/api/say")
+    async def say(req: Say) -> dict[str, object]:  # pyright: ignore[reportUnusedFunction]
+        text = req.text.strip()
+        if not text:
+            raise HTTPException(status_code=422, detail="text is empty")
+        session_id = req.session_id or default_session
+        down = Envelope(
+            type="ptt.down",
+            source=KEYBOARD_SOURCE,
+            session_id=session_id,
+            game=req.game,
+            payload={"origin": "keyboard"},
+        )
+        up = down.child("ptt.up", KEYBOARD_SOURCE, payload={"origin": "keyboard"})
+        final = down.child(
+            "stt.final", KEYBOARD_SOURCE, payload={"text": text, "lang": "ja", "confidence": 1.0}
+        )
+        for env in (down, up, final):
+            await hub.publish(env)
+        return {"session_id": session_id, "trace_id": down.trace_id}
 
     @app.get("/dashboard", response_class=HTMLResponse)
     async def dashboard() -> str:  # pyright: ignore[reportUnusedFunction]
@@ -83,7 +138,7 @@ def create_app(hub: Hub, *, debug: bool = False) -> FastAPI:
         queue = ObserverQueue()
         hub.add_tap(queue.put)
         try:
-            await websocket.send_json(snapshot(hub))
+            await websocket.send_json(_snapshot())
             while True:
                 ev = await queue.get()
                 await websocket.send_json({**ev, "dropped": queue.dropped})
