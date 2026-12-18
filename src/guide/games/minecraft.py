@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
-from guide.games.base import Reduced
+from guide.games.base import Reduced, seconds_since
 from guide.state import StateStore
 
 GAME_ID = "minecraft"
@@ -161,12 +162,16 @@ def _ev(kind: str, ll: LogLine, text: str, **data: Any) -> dict[str, Any]:
 # ---- 神経側: 状態ストアへの当て方 ------------------------------------------
 
 ADVANCEMENT_KEEP = 30
+SAME_EVENT_SEC = 15.0
+"""ログと画面の両方から同じ出来事が届いたとみなす間(死亡・進捗)。二重に数えず、二度話さない。"""
 NOTABLE = frozenset({"death", "advancement", "player.joined"})
 """頭が自分から話すきっかけにする kind。それ以外は状態ストアに入れるだけ。"""
 
 
 class MinecraftRules:
-    def reduce(self, store: StateStore, payload: dict[str, Any]) -> Reduced:
+    def reduce(
+        self, store: StateStore, payload: dict[str, Any], ts: datetime | None = None
+    ) -> Reduced:
         kind = str(payload.get("kind", "system"))
         raw_data = payload.get("data")
         data = cast(dict[str, Any], raw_data) if isinstance(raw_data, dict) else {}
@@ -174,6 +179,7 @@ class MinecraftRules:
         me = store.facts.get("player")
         facts: dict[str, Any] = {}
         progress: dict[str, Any] = {}
+        marks: dict[str, str] = {}
         notable = kind in NOTABLE
         match kind:
             case "session.user":
@@ -200,8 +206,13 @@ class MinecraftRules:
                 if me is not None and data.get("player") != me:
                     notable = False
                 else:
-                    progress["deaths"] = int(store.progress.get("deaths", 0)) + 1
                     progress["last_death"] = data.get("message") or text
+                    if _recent(store, "death.screen", ts):
+                        notable = False  # 画面ですでに数えて知らせた
+                    else:
+                        progress["deaths"] = int(store.progress.get("deaths", 0)) + 1
+                    if ts is not None:
+                        marks["death.log"] = ts.isoformat()
             case "advancement":
                 if me is not None and data.get("player") != me:
                     notable = False
@@ -213,11 +224,64 @@ class MinecraftRules:
                     else:
                         done.append(title)
                         progress["advancements"] = done[-ADVANCEMENT_KEEP:]
+                    if _recent(store, "advancement.screen", ts):
+                        notable = False  # 画面のトーストで知らせた
+                    if ts is not None:
+                        marks["advancement.log"] = ts.isoformat()
             case _:
                 pass
-        update: dict[str, Any] = {}
-        if facts:
-            update["facts"] = facts
-        if progress:
-            update["progress"] = progress
-        return Reduced(update=update, notable=notable, summary=text)
+        return _reduced(facts, progress, marks, notable, text)
+
+    def reduce_screen(self, store: StateStore, payload: dict[str, Any], ts: datetime) -> Reduced:
+        """画面の目の screen.classified を当てる。
+
+        画面からは「誰が」は分からないが、写っているのは自分の画面なので自分の出来事とみなす。
+        """
+        scene = str(payload.get("scene", ""))
+        raw_data = payload.get("data")
+        data = cast(dict[str, Any], raw_data) if isinstance(raw_data, dict) else {}
+        progress: dict[str, Any] = {}
+        marks: dict[str, str] = {}
+        notable = bool(payload.get("notify", True))
+        match scene:
+            case "minecraft.death":
+                text = "死亡画面が出た"
+                if _recent(store, "death.log", ts):
+                    notable = False  # ログですでに数えて知らせた
+                else:
+                    progress["deaths"] = int(store.progress.get("deaths", 0)) + 1
+                marks["death.screen"] = ts.isoformat()
+            case "minecraft.advancement":
+                challenge = data.get("category") == "challenge"
+                text = "挑戦達成のトーストが出た" if challenge else "進捗達成のトーストが出た"
+                text += "(名前はまだ読んでいない)"
+                if _recent(store, "advancement.log", ts):
+                    notable = False
+                else:
+                    progress["advancements_seen"] = (
+                        int(store.progress.get("advancements_seen", 0)) + 1
+                    )
+                marks["advancement.screen"] = ts.isoformat()
+            case _:
+                text = f"画面: {scene}"
+        return _reduced({}, progress, marks, notable, text)
+
+
+def _recent(store: StateStore, mark: str, ts: datetime | None) -> bool:
+    sec = seconds_since(store, mark, ts)
+    return sec is not None and sec <= SAME_EVENT_SEC
+
+
+def _reduced(
+    facts: dict[str, Any],
+    progress: dict[str, Any],
+    marks: dict[str, str],
+    notable: bool,
+    text: str,
+) -> Reduced:
+    update: dict[str, Any] = {}
+    if facts:
+        update["facts"] = facts
+    if progress:
+        update["progress"] = progress
+    return Reduced(update=update, notable=notable, summary=text, marks=marks)

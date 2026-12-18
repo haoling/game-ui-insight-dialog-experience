@@ -14,12 +14,21 @@ dependencies = [
     "websockets>=13",
 ]
 
+[project.optional-dependencies]
+screen = [
+    "mss>=9.0",
+    "numpy>=2.0",
+    "pillow>=10.4",
+]
+
 [project.scripts]
 guide-nerve = "guide.__main__:main"
 guide-eye-minecraft = "guide.eye.minecraft:main"
+guide-eye-screen = "guide.eye.screen.main:main"
 
 [dependency-groups]
 dev = [
+    "guide[screen]",
     "hypothesis>=6.100",
     "pyright>=1.1.390",
     "pytest>=8.3",

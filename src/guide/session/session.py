@@ -12,9 +12,10 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from guide.games import rules_for
+from guide.games.base import Reduced
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
@@ -53,7 +54,7 @@ SEER = "seer"
 """よく見える目のコンポーネント名。"""
 
 
-def to_input(env: Envelope, now: float) -> Input | None:
+def to_input(env: Envelope, now: float, *, notable: bool = False) -> Input | None:
     """封筒をターン制御の入力に変える。ターン制御に関係ないイベントは None。"""
     p = env.payload
     match env.type:
@@ -81,10 +82,14 @@ def to_input(env: Envelope, now: float) -> Input | None:
         case "game.log":
             return GameEvent(kind=str(p.get("kind", "log")), now=now, data=dict(p))
         case "screen.classified":
+            data = p.get("data")
             return ScreenClassified(
                 scene=str(p.get("scene", "")),
                 frame_ref=str(p.get("frame_ref", "")),
                 auto_read=bool(p.get("auto_read", False)),
+                notable=notable,
+                now=now,
+                data=dict(cast(dict[str, Any], data)) if isinstance(data, dict) else {},
             )
         case _:
             return None
@@ -167,9 +172,15 @@ class Session:
         if env.game and self.store.game is None:
             self.store.game = env.game
             self._dirty = True
+        notable = False
         if env.type == "game.log" and not await self._game_log(env):
             return
-        inp = to_input(env, self.clock())
+        if env.type == "screen.classified":
+            seen = await self._screen(env)
+            if seen is None:
+                return
+            notable = seen
+        inp = to_input(env, self.clock(), notable=notable)
         if inp is None:
             return
         self._last = env
@@ -184,21 +195,40 @@ class Session:
     async def _game_log(self, env: Envelope) -> bool:
         """game.log を状態ストアに当てて記録する。ターン制御に渡すべきなら True。"""
         rules = rules_for(env.game or self.store.game)
-        reduced = rules.reduce(self.store, env.payload)
+        reduced = rules.reduce(self.store, env.payload, env.ts)
         kind = str(env.payload.get("kind", "log"))
+        return bool(await self._record(env, kind, reduced))
+
+    async def _screen(self, env: Envelope) -> bool | None:
+        """screen.classified を状態ストアに当てて記録する。再送なら None、それ以外は notable。"""
+        rules = rules_for(env.game or self.store.game)
+        reduced = rules.reduce_screen(self.store, env.payload, env.ts)
+        kind = f"screen:{env.payload.get('scene', '')}"
+        # ターン制御には notable でなくても渡す(auto_read の判定と、ダッシュボードの表示のため)
+        return await self._record(env, kind, reduced, report_quiet=False)
+
+    async def _record(
+        self, env: Envelope, kind: str, reduced: Reduced, *, report_quiet: bool = True
+    ) -> bool | None:
+        """観測を記録して状態ストアに当てる。notable を返す。記録済み(再送)なら None。
+
+        game.log と screen.classified で共通。``report_quiet`` が True なら、ターン制御に
+        渡さないときもダッシュボードに状態を出す。
+        """
         db = self.db
         if db is not None and not db.add_event(env, kind, reduced.notable, reduced.summary):
-            return False  # 記録済み(再送)なら二度当てない
+            return None  # 記録済み(再送)なら二度当てない
         self.store.note_event(
             GameEventNote(
                 ts=env.ts.isoformat(), kind=kind, text=reduced.summary, notable=reduced.notable
             )
         )
         self._dirty = True
+        self.store.marks.update(reduced.marks)
         changed = self.store.apply(reduced.update) if reduced.update else {}
         if changed:
             await self._send_mouth(env, "state.changed", changed)
-        if not reduced.notable:
+        if report_quiet and not reduced.notable:
             self._emit_turn(self.state.phase, env, [])
         return reduced.notable
 

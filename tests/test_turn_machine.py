@@ -183,3 +183,23 @@ def test_auto_read_from_classification_in_any_phase() -> None:
     assert cmds == [RequestRead("ff14.hunt_bill", "gamepc:ring:42")]
     _, cmds = run([ScreenClassified("ff14.map", "gamepc:ring:43", False)])
     assert cmds == []
+
+
+def test_notable_screen_starts_proactive_turn_with_cooldown() -> None:
+    from guide.turn import InvokeHead, ScreenClassified
+
+    s = TurnState()
+    s, cmds = step(s, ScreenClassified(scene="minecraft.death", frame_ref="r", notable=True, now=0))
+    assert [type(c) for c in cmds] == [InvokeHead]
+    assert isinstance(cmds[0], InvokeHead) and cmds[0].event is not None
+    assert cmds[0].event.kind == "screen:minecraft.death"
+    # 考えている間は話しかけない
+    _, cmds = step(s, ScreenClassified(scene="x", frame_ref="r", notable=True, now=1))
+    assert cmds == []
+
+
+def test_quiet_screen_does_not_start_a_turn() -> None:
+    from guide.turn import ScreenClassified
+
+    _, cmds = step(TurnState(), ScreenClassified(scene="x", frame_ref="r"))
+    assert cmds == []

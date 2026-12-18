@@ -85,3 +85,27 @@ def test_minecraft_eye_sends_log_to_real_server(server: tuple[int, Hub], tmp_pat
     ]
     assert len(got) == 11
     assert all(e.game == "minecraft" and e.session_id == "main" for e in got)
+
+
+def test_screen_eye_sends_classified_to_real_server(server: tuple[int, Hub]) -> None:
+    from guide.eye.screen.main import parse_args, run
+    from tests.screens import death_screen, world
+    from tests.test_screen_eye import Frames
+
+    port, hub = server
+    got: list[Envelope] = []
+
+    async def on_screen(e: Envelope) -> None:
+        got.append(e)
+
+    hub.subscribe("screen", on_screen)
+    base = world("plains")
+    dead = death_screen(base)
+    args = parse_args(["--hub", f"ws://127.0.0.1:{port}", "--fps", "100"])
+    capture = Frames([base, dead, dead.copy(), dead.copy()])
+    asyncio.run(asyncio.wait_for(run(args, capture=capture), timeout=10))
+    deadline = time.monotonic() + 5
+    while not got and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [e.payload["scene"] for e in got] == ["minecraft.death"]
+    assert got[0].source.startswith("eye-screen@")

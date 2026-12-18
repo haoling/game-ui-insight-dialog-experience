@@ -21,14 +21,11 @@ import contextlib
 import json
 import logging
 import os
-import re
-import socket
 import sys
 from collections.abc import Sequence
 
-from websockets.asyncio.client import ClientConnection, connect
-
 from guide.dotenv import load_dotenv
+from guide.eye.link import put_dropping_oldest, send_forever, source_for
 from guide.eye.tail import LogTail, default_minecraft_log
 from guide.games.minecraft import GAME_ID, MinecraftLogParser
 from guide.protocol import Envelope
@@ -37,11 +34,6 @@ log = logging.getLogger("guide.eye.minecraft")
 
 COMPONENT = "eye"
 QUEUE_MAX = 1000
-
-
-def _source() -> str:
-    host = re.sub(r"[^A-Za-z0-9_.-]", "-", socket.gethostname()) or "gamepc"
-    return f"{COMPONENT}@{host}"
 
 
 def build_envelopes(
@@ -72,52 +64,16 @@ async def _produce(
     once: bool,
     dry_run: bool,
 ) -> None:
-    source = _source()
+    source = source_for(COMPONENT)
     while True:
         for env in build_envelopes(tail.poll(), parser, session_id, source):
             if dry_run:
                 print(json.dumps(env.payload, ensure_ascii=False), flush=True)
                 continue
-            if queue.full():
-                queue.get_nowait()  # 古いものから捨てる
-                queue.task_done()
-                log.warning("queue full; dropped the oldest event")
-            queue.put_nowait(env)
+            put_dropping_oldest(queue, env)
         if once:
             return
         await asyncio.sleep(0.25)
-
-
-async def _send_forever(url: str, queue: asyncio.Queue[Envelope]) -> None:
-    delay = 1.0
-    pending: Envelope | None = None  # 送りかけて切れたもの。つなぎ直したら最初に送る
-    while True:
-        try:
-            async with connect(f"{url.rstrip('/')}/ws/{COMPONENT}") as ws:
-                log.info("connected to %s", url)
-                delay = 1.0
-                reader = asyncio.create_task(_drain(ws))
-                try:
-                    while True:
-                        if pending is None:
-                            pending = await queue.get()
-                        await ws.send(pending.model_dump_json())
-                        pending = None
-                        queue.task_done()
-                finally:
-                    reader.cancel()
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:  # つながらない・切れた
-            log.warning("hub unavailable (%r); retry in %.0fs", e, delay)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 30.0)
-
-
-async def _drain(ws: ClientConnection) -> None:
-    # 神経から目への命令はまだ無い。エラー通知だけログに出す
-    async for msg in ws:
-        log.info("from hub: %s", msg)
 
 
 async def run(args: argparse.Namespace) -> None:
@@ -130,7 +86,7 @@ async def run(args: argparse.Namespace) -> None:
     if args.dry_run:
         await producer
         return
-    sender = asyncio.create_task(_send_forever(args.hub, queue))
+    sender = asyncio.create_task(send_forever(args.hub, COMPONENT, queue))
     try:
         await producer
         if args.once:
