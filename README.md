@@ -13,6 +13,24 @@
 
 ゲームを動かしているWindows 1台と、Android 1台で動くことを目標にしています。自宅サーバやローカルGPUは、あれば使う扱いです。
 
+## 神経の動かし方
+
+神経は次のどれでも動きます。
+
+| 構成 | 向いている人 | 起動 |
+| --- | --- | --- |
+| ゲームPC(Windows)に同居 | 最小構成。Windows 1台+Android 1台 | `uv run guide-nerve` |
+| Docker / docker compose | 別のマシンで動かしたい人 | `docker compose up -d` |
+| Kubernetes | 自宅k8sがある人 | `Dockerfile` のイメージを使う |
+
+設定は環境変数で渡します。
+
+| 変数 | 既定 | 内容 |
+| --- | --- | --- |
+| `GUIDE_HOST` | `127.0.0.1`(Dockerでは `0.0.0.0`) | 待ち受けるアドレス |
+| `GUIDE_PORT` | `8765` | 待ち受けるポート |
+| `GUIDE_RECORD_DIR` | 未設定(Dockerでは `/data/recordings`) | 指定するとイベントをJSONLに記録する |
+
 ## 開発
 
 ```sh
@@ -34,3 +52,7 @@ uv run pyright         # 型チェック
 
 - ターン制御は状態遷移ごとの単体テストと、hypothesisによる約束のテスト(頭の呼び出しは同時に1本まで、結果を失わない、など)で守る
 - ハブが記録したJSONLは、そのまま再生テストの素材にする。バグを直すときは、先に再現するログをテストとして足す
+
+## ライセンス
+
+[MIT](LICENSE)

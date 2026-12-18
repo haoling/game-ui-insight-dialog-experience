@@ -3,12 +3,16 @@ name = "guide"
 version = "0.1.0"
 description = "GUIDE: Game UI Insight & Dialog Experience - AI game companion"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.168",
     "pydantic>=2.14",
     "uvicorn>=0.58",
 ]
+
+[project.scripts]
+guide-nerve = "guide.__main__:main"
 
 [dependency-groups]
 dev = [
