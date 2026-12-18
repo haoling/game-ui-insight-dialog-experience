@@ -1,0 +1,11 @@
+services:
+  nerve:
+    build: .
+    ports:
+      - "8765:8765"
+    volumes:
+      - guide-data:/data
+    restart: unless-stopped
+
+volumes:
+  guide-data:
