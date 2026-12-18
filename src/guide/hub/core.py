@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
 
 from guide.hub.recorder import JsonlRecorder
 from guide.protocol import Envelope
 
 Handler = Callable[[Envelope], Awaitable[None]]
 Sender = Callable[[Envelope], Awaitable[None]]
+TapEvent = dict[str, Any]
+Tap = Callable[[TapEvent], None]
+"""ハブの出来事を横から覗く関数。ブロックしてはいけない(キューに積むだけにする)。"""
 
 
 class Hub:
@@ -21,6 +26,14 @@ class Hub:
         self._seen: OrderedDict[str, None] = OrderedDict()
         self._dedupe_window = dedupe_window
         self._clients: dict[str, Sender] = {}
+        self._taps: list[Tap] = []
+
+    def add_tap(self, tap: Tap) -> None:
+        self._taps.append(tap)
+
+    def remove_tap(self, tap: Tap) -> None:
+        if tap in self._taps:
+            self._taps.remove(tap)
 
     def subscribe(self, type_prefix: str, handler: Handler) -> None:
         """type が type_prefix と一致するか、``type_prefix.`` で始まるイベントを受け取る。
@@ -31,9 +44,11 @@ class Hub:
 
     def connect(self, component: str, sender: Sender) -> None:
         self._clients[component] = sender
+        self._emit({"kind": "component", "component": component, "status": "connected"})
 
     def disconnect(self, component: str) -> None:
-        self._clients.pop(component, None)
+        if self._clients.pop(component, None) is not None:
+            self._emit({"kind": "component", "component": component, "status": "disconnected"})
 
     @property
     def components(self) -> frozenset[str]:
@@ -45,6 +60,7 @@ class Hub:
         if sender is None:
             return False
         self._record(env)
+        self._emit({"kind": "envelope", "dir": "out", "to": component, "envelope": _dump(env)})
         await sender(env)
         return True
 
@@ -56,10 +72,16 @@ class Hub:
         if len(self._seen) > self._dedupe_window:
             self._seen.popitem(last=False)
         self._record(env)
+        self._emit({"kind": "envelope", "dir": "in", "envelope": _dump(env)})
         for prefix, handler in list(self._handlers):
             if _matches(prefix, env.type):
                 await handler(env)
         return True
+
+    def _emit(self, ev: TapEvent) -> None:
+        ev = {"at": datetime.now(UTC).isoformat(), **ev}
+        for tap in list(self._taps):
+            tap(ev)
 
     def _record(self, env: Envelope) -> None:
         if self._recorder is not None:
@@ -68,3 +90,7 @@ class Hub:
 
 def _matches(prefix: str, type_: str) -> bool:
     return prefix == "" or type_ == prefix or type_.startswith(prefix + ".")
+
+
+def _dump(env: Envelope) -> dict[str, Any]:
+    return env.model_dump(mode="json")
