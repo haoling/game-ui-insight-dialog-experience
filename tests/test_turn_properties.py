@@ -86,23 +86,26 @@ def test_invariants(seq: list[Input]) -> None:
 @settings(max_examples=300)
 @given(st.lists(inputs, max_size=60))
 def test_one_head_call_between_speech_end_and_voice(seq: list[Input]) -> None:
-    """発話終了から声が出るまで(または待機に戻るまで)に、頭は1回しか呼ばれない。"""
+    """発話終了から、頭の返事が届くまでに、頭は1回しか呼ばれない。
+
+    返事(speak=false を含む)が届いた後に結果キューで呼ばれるのは、別のターンとして数える。
+    """
     s = TurnState()
     counting = False
     count = 0
     for inp in seq:
-        prev_phase = s.phase
+        prev = s
         s, cmds = step(s, inp)
-        if isinstance(inp, SpeechEnd) and prev_phase is Phase.LISTENING:
+        if isinstance(inp, SpeechEnd) and prev.phase is Phase.LISTENING:
             counting, count = True, 0
-        if counting:
-            count += sum(isinstance(c, InvokeHead) for c in cmds)
-            assert count <= 1
-            if any(isinstance(c, Speak) for c in cmds) or s.phase in (
-                Phase.IDLE,
-                Phase.LISTENING,
-            ):
-                counting = False
-            elif isinstance(inp, HeadReply) and s.phase is Phase.THINKING:
-                # speak=false で待機に戻り、結果キューで次の呼び出しが始まった: 別のターン
-                counting = False
+            continue
+        if not counting:
+            continue
+        if isinstance(inp, HeadReply) and inp.invocation_id == prev.in_flight:
+            counting = False  # 返事が届いた: このターンの頭は終わり
+            continue
+        if isinstance(inp, SpeechStart):
+            counting = False  # 次の発話に移った
+            continue
+        count += sum(isinstance(c, InvokeHead) for c in cmds)
+        assert count <= 1
