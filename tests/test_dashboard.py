@@ -63,7 +63,9 @@ def test_observer_queue_drops_oldest() -> None:
 def test_dashboard_page_and_info() -> None:
     client = TestClient(create_app(Hub()))
     assert "GUIDE nerve" in client.get("/dashboard").text
-    assert client.get("/api/info").json() == {"debug": False, "debug_session": "debug"}
+    info = client.get("/api/info").json()
+    assert info["debug"] is False
+    assert info["known_components"] == ["eye", "mouth"]
 
 
 def test_debug_publish_disabled_by_default() -> None:
@@ -81,16 +83,17 @@ def test_debug_publish_goes_through_hub_and_observer() -> None:
     hub.subscribe("", on_any)
     client = TestClient(create_app(hub, debug=True))
     with client.websocket_connect("/observe/ws") as obs:
-        assert obs.receive_json() == {"kind": "snapshot", "components": []}
+        # デバッグ時はダッシュボード自体が debugger としてつながっている
+        assert obs.receive_json() == {"kind": "snapshot", "components": ["debugger"]}
         res = client.post("/debug/publish", json={"type": "ptt.down", "payload": {"origin": "pc"}})
         assert res.status_code == 200
         ev = obs.receive_json()
     assert ev["kind"] == "envelope"
     assert ev["dir"] == "in"
-    assert ev["envelope"]["source"] == "debug@dashboard"
+    assert ev["envelope"]["source"] == "debugger@dashboard"
     assert ev["envelope"]["session_id"] == "debug"
     assert [e.type for e in got] == ["ptt.down"]
-    assert got[0].source == "debug@dashboard"
+    assert got[0].source == "debugger@dashboard"
 
 
 def test_debug_publish_rejects_unknown_type() -> None:
@@ -107,3 +110,22 @@ def test_observer_sees_component_connect() -> None:
             assert ev["kind"] == "component"
             assert ev["component"] == "eye"
             assert ev["status"] == "connected"
+
+
+def test_debugger_component_only_while_debug_dashboard_open() -> None:
+    hub = Hub()
+    client = TestClient(create_app(hub, debug=True))
+    assert hub.components == frozenset()
+    with client.websocket_connect("/observe/ws") as obs:
+        obs.receive_json()
+        assert hub.components == frozenset({"debugger"})
+    client.get("/healthz")
+    assert hub.components == frozenset()
+
+
+def test_no_debugger_component_without_debug() -> None:
+    hub = Hub()
+    client = TestClient(create_app(hub))
+    with client.websocket_connect("/observe/ws") as obs:
+        assert obs.receive_json() == {"kind": "snapshot", "components": []}
+        assert hub.components == frozenset()
