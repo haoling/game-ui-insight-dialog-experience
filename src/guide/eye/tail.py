@@ -3,11 +3,15 @@
 Windows でゲームがログを回せる(latest.log を圧縮して作り直す)ように、ファイルを開きっぱなしに
 しない。毎回 開く → 前回の位置から読む → 閉じる を繰り返す。
 ファイルが縮んだり別のファイルに置き換わったりしたら、先頭から読み直す。
+
+``.gz``(ゲームが回した過去のログ。例 ``2026-12-18-1.log.gz``)は増えないので、
+最初の poll で全部を返し、あとは何も返さない。
 """
 
 from __future__ import annotations
 
 import asyncio
+import gzip
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -19,9 +23,27 @@ class LogTail:
         self._pos: int | None = 0 if from_start else None  # None = 最初に見たときの末尾から
         self._ident: tuple[int, int] | None = None
         self._buf = b""
+        self._archive_done = False
+
+    @property
+    def is_archive(self) -> bool:
+        """圧縮された過去のログ(.gz)なら True。追いかけずに一度だけ全部読む。"""
+        return self.path.suffix.lower() == ".gz"
+
+    def _poll_archive(self) -> list[str]:
+        if self._archive_done:
+            return []
+        try:
+            data = gzip.decompress(self.path.read_bytes())
+        except FileNotFoundError:
+            return []
+        self._archive_done = True
+        return [ln.rstrip("\r") for ln in data.decode("utf-8", errors="replace").split("\n") if ln]
 
     def poll(self) -> list[str]:
         """いま増えている分の行を返す(改行で終わっていない最後の行は次回に回す)。"""
+        if self.is_archive:
+            return self._poll_archive()
         try:
             st = self.path.stat()
         except FileNotFoundError:

@@ -44,3 +44,15 @@ def test_truncation_reads_from_start(tmp_path: Path) -> None:
     t.poll()
     f.write_bytes(b"x\n")
     assert t.poll() == ["x"]
+
+
+def test_gz_archive_is_read_once_from_start(tmp_path: Path) -> None:
+    import gzip
+
+    f = tmp_path / "2026-12-18-1.log.gz"
+    f.write_bytes(gzip.compress("一行目\r\n二行目\n".encode()))
+    t = LogTail(f)  # from_start でなくても全部読む
+    assert t.is_archive
+    assert t.poll() == ["一行目", "二行目"]
+    assert t.poll() == []
+    assert LogTail(tmp_path / "missing.log.gz").poll() == []

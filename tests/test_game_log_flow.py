@@ -98,3 +98,18 @@ def test_game_events_api() -> None:
         assert got["session_id"] == "main"
         assert [e["kind"] for e in got["events"]] == ["player.joined", "server.connect"]
     assert TestClient(create_app(Hub())).get("/api/game-events").status_code == 404
+
+
+def test_dry_run_reads_gz_archive(tmp_path: Path, capsys) -> None:
+    import asyncio
+    import gzip
+    import json
+
+    from guide.eye.minecraft import parse_args, run
+
+    f = tmp_path / "2026-12-18-1.log.gz"
+    f.write_bytes(gzip.compress((FIX / "neoforge-ja.log").read_bytes()))
+    asyncio.run(asyncio.wait_for(run(parse_args(["--log", str(f), "--dry-run"])), timeout=5))
+    lines = capsys.readouterr().out.splitlines()
+    assert json.loads(lines[0])["kind"] == "session.user"
+    assert len(lines) == len(envelopes("neoforge-ja.log"))

@@ -4,7 +4,8 @@ latest.log を追いかけて、分かる行を game.log イベントにして�
 神経が落ちていても待ってつなぎ直す(つながるまでのイベントは最大 ``QUEUE_MAX`` 件ためる)。
 
 設定(引数か環境変数):
-- ``--log`` / GUIDE_MINECRAFT_LOG: latest.log の場所(既定は公式ランチャーの場所)
+- ``--log`` / GUIDE_MINECRAFT_LOG: latest.log の場所(既定は公式ランチャーの場所)。
+  過去のログ(``2026-12-18-1.log.gz`` など)も渡せる。そのときは先頭から全部読んで終わる
 - ``--hub`` / GUIDE_HUB_URL: 神経のWS(既定 ws://127.0.0.1:8765)
 - ``--session`` / GUIDE_SESSION: session_id(既定 main)
 - ``--from-start``: 今あるログも先頭から送る(既定は起動後に増えた分だけ)
@@ -121,6 +122,8 @@ async def _drain(ws: ClientConnection) -> None:
 
 async def run(args: argparse.Namespace) -> None:
     tail = LogTail(args.log, from_start=args.from_start)
+    if tail.is_archive:
+        args.once = True  # 過去のログは増えないので、読み終わったら終わる
     parser = MinecraftLogParser()
     queue: asyncio.Queue[Envelope] = asyncio.Queue(QUEUE_MAX)
     producer = _produce(tail, parser, queue, args.session, once=args.once, dry_run=args.dry_run)
