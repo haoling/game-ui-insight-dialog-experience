@@ -4,6 +4,7 @@
 - GUIDE_HOST(既定 127.0.0.1。Dockerでは 0.0.0.0)
 - GUIDE_PORT(既定 8765)
 - GUIDE_RECORD_DIR(指定するとイベントをJSONLに記録する)
+- GUIDE_DB(状態ストアのSQLiteファイル。既定 guide.db。Dockerでは /data/guide.db)
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
 - GUIDE_CHARACTER_FILE / GUIDE_GAME_PROFILE_FILE / GUIDE_ADVANCED_FILE(プロンプトの層2〜4)
@@ -22,6 +23,7 @@ from guide.head import PromptLayers, head_from_env
 from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
 from guide.session import SessionManager
+from guide.statedb import StateDB
 
 
 def _read(name: str, default: str = "") -> str:
@@ -48,12 +50,16 @@ def main() -> None:
         recorder = JsonlRecorder(Path(record_dir) / name)
     debug = os.environ.get("GUIDE_DEBUG", "") in ("1", "true", "yes")
     hub = Hub(recorder=recorder)
+    db = StateDB(os.environ.get("GUIDE_DB") or "guide.db")
     head, system_repair = head_from_env()
-    sessions = SessionManager(hub, head, system_repair=system_repair, layers=layers_from_env())
+    sessions = SessionManager(
+        hub, head, system_repair=system_repair, layers=layers_from_env(), db=db
+    )
     app = create_app(hub, debug=debug, sessions=sessions)
     try:
         uvicorn.run(app, host=host, port=port)
     finally:
+        db.close()
         if recorder is not None:
             recorder.close()
 

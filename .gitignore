@@ -8,3 +8,6 @@ dist/
 build/
 recordings/
 .env
+*.db
+*.db-shm
+*.db-wal

@@ -21,6 +21,7 @@ USER guide
 ENV GUIDE_HOST=0.0.0.0 \
     GUIDE_PORT=8765 \
     GUIDE_RECORD_DIR=/data/recordings \
+    GUIDE_DB=/data/guide.db \
     PATH="/app/.venv/bin:$PATH"
 VOLUME ["/data"]
 EXPOSE 8765

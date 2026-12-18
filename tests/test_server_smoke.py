@@ -3,10 +3,13 @@
 TestClient はWSライブラリなしでも動くため、本番サーバでのWS対応はここで見る。
 """
 
+import asyncio
+import shutil
 import socket
 import threading
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 import uvicorn
@@ -54,3 +57,31 @@ def test_websocket_over_real_server(server: tuple[int, Hub]) -> None:
         ws.send('{"type": "nope"}')
         assert "invalid_envelope" in str(ws.recv(timeout=5))
     assert got == [env]
+
+
+def test_minecraft_eye_sends_log_to_real_server(server: tuple[int, Hub], tmp_path: Path) -> None:
+    from guide.eye.minecraft import parse_args, run
+
+    port, hub = server
+    got: list[Envelope] = []
+
+    async def on_log(e: Envelope) -> None:
+        got.append(e)
+
+    hub.subscribe("game.log", on_log)
+    log = tmp_path / "latest.log"
+    shutil.copy(Path(__file__).parent / "fixtures" / "minecraft" / "vanilla-en.log", log)
+    args = parse_args(
+        ["--log", str(log), "--hub", f"ws://127.0.0.1:{port}", "--from-start", "--once"]
+    )
+    asyncio.run(asyncio.wait_for(run(args), timeout=10))
+    deadline = time.monotonic() + 5
+    while len(got) < 11 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [e.payload["kind"] for e in got][:3] == [
+        "session.user",
+        "server.connect",
+        "player.joined",
+    ]
+    assert len(got) == 11
+    assert all(e.game == "minecraft" and e.session_id == "main" for e in got)

@@ -51,6 +51,11 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
     lines.append(f"ゴール: {store.goal or 'まだ決まっていない'}")
     lines.append(f"facts: {_dump(store.facts)}")
     lines.append(f"進捗: {_dump(store.progress)}")
+    if store.events:
+        lines.append("")
+        lines.append("# 最近のゲームの出来事(古い順)")
+        for n in store.events[-10:]:
+            lines.append(f"- [{n.kind}] {n.text}")
     lines.append("")
     lines.append("# recent(最近のやりとり。古い順)")
     if store.recent:

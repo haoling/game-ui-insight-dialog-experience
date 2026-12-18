@@ -33,6 +33,13 @@
   .msg .meta { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; font-style: normal; }
   .sayrow { display: flex; gap: 6px; margin-top: 8px; }
   .sayrow input { flex: 1; }
+  #gameEvents { max-height: 150px; flex: none; overflow: auto; margin: 0 0 10px; border: 1px solid var(--line);
+                border-radius: 8px; background: var(--panel); font-size: 12px; }
+  #gameEvents .ge { display: flex; gap: 6px; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+  #gameEvents .ge .k { color: var(--muted); font-family: ui-monospace, monospace; flex: none; }
+  #gameEvents .ge .t { flex: 1; word-break: break-word; }
+  #gameEvents .ge.notable .k { color: var(--out); }
+  #gameEvents .empty { padding: 6px 8px; }
   #store { max-height: 110px; flex: none; overflow: auto; margin: 0 0 10px; }
   section { border-right: 1px solid var(--line); overflow: auto; padding: 12px; }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
@@ -99,6 +106,8 @@
     <svg id="turn" viewBox="0 0 360 210" preserveAspectRatio="xMidYMid meet"></svg>
     <div class="stats" id="turnStats"></div>
     <pre id="store">まだセッションがありません</pre>
+    <h2>ゲームの出来事 <span class="note" style="text-transform:none;letter-spacing:0">(★ は頭に渡したもの。新しい順)</span></h2>
+    <div id="gameEvents"><div class="note empty">まだありません</div></div>
     <h2>会話</h2>
     <div id="chat"><p class="note">下の欄から文字で話しかけられます。PTT押下 → 離す → 文字起こし確定 として流れます。</p></div>
     <div class="sayrow"><input id="sayText" placeholder="話しかける (Enterで送信)"><button id="sayBtn">送信</button></div>
@@ -385,9 +394,21 @@ function drawTurn() {
                    ["頭", t.head ? `${t.head.name} / ${t.head.model}` : "?"]];
     if (t.input) items.push(["直前の入力", t.input]);
     for (const [k, v] of items) { const b = document.createElement("span"); b.className = "badge"; b.textContent = `${k}: ${v}`; st.append(b); }
-    const {recent, ...store} = t.store || {};
+    const {recent, events, ...store} = t.store || {};
     $("store").textContent = JSON.stringify(store, null, 2);
-  } else { $("store").textContent = "まだセッションがありません"; }
+    renderGameEvents(events || []);
+  } else { $("store").textContent = "まだセッションがありません"; renderGameEvents([]); }
+}
+function renderGameEvents(list) {
+  const root = $("gameEvents"); root.innerHTML = "";
+  if (!list.length) { root.innerHTML = '<div class="note empty">まだありません</div>'; return; }
+  for (const n of [...list].reverse()) {
+    const row = document.createElement("div"); row.className = "ge" + (n.notable ? " notable" : "");
+    const time = n.ts ? new Date(n.ts).toLocaleTimeString() : "";
+    const k = document.createElement("span"); k.className = "k"; k.textContent = `${time} ${n.notable ? "★" : "·"} ${n.kind}`;
+    const tx = document.createElement("span"); tx.className = "t"; tx.textContent = n.text;
+    row.append(k, tx); root.append(row);
+  }
 }
 function renderSessionSel() {
   const sel = $("sessionSel"), names = new Set([defaultSession, ...turns.keys()]);
