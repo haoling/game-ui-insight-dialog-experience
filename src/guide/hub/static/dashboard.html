@@ -17,8 +17,23 @@
   .badge.ok { color: var(--ok); border-color: var(--ok); }
   .badge.bad { color: var(--bad); border-color: var(--bad); }
   .badge.debug { color: var(--debug); border-color: var(--debug); }
-  main { display: grid; grid-template-columns: 240px 1fr 320px; height: calc(100vh - 45px); }
-  main.nodebug { grid-template-columns: 240px 1fr; }
+  main { display: grid; grid-template-columns: 220px 1fr 380px 300px; height: calc(100vh - 45px); }
+  main.nodebug { grid-template-columns: 220px 1fr 380px; }
+  #turn { width: 100%; height: 210px; display: block; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  .stats { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; }
+  .stats .badge { font-size: 11px; }
+  #turnPanel { display: flex; flex-direction: column; }
+  #chat { display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 140px; overflow: auto;
+          border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: var(--panel); }
+  .msg { max-width: 85%; padding: 6px 10px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; }
+  .msg.player { align-self: flex-end; background: #1f3a52; }
+  .msg.companion { align-self: flex-start; background: #2b2340; }
+  .msg.silent { align-self: flex-start; color: var(--muted); font-style: italic; background: none; border: 1px dashed var(--line); }
+  .msg.error { align-self: flex-start; color: var(--bad); background: none; border: 1px solid var(--bad); }
+  .msg .meta { display: block; color: var(--muted); font-size: 10px; margin-top: 2px; font-style: normal; }
+  .sayrow { display: flex; gap: 6px; margin-top: 8px; }
+  .sayrow input { flex: 1; }
+  #store { max-height: 110px; flex: none; overflow: auto; margin: 0 0 10px; }
   section { border-right: 1px solid var(--line); overflow: auto; padding: 12px; }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
   .comp { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; margin-bottom: 6px;
@@ -78,6 +93,17 @@
     <h2 style="margin-top:12px">選んだイベント</h2>
     <pre id="detail">行をクリックすると中身を表示します</pre>
   </section>
+  <section id="turnPanel">
+    <h2>ターン状態</h2>
+    <div class="filters"><select id="sessionSel" style="flex:1"></select></div>
+    <svg id="turn" viewBox="0 0 360 210" preserveAspectRatio="xMidYMid meet"></svg>
+    <div class="stats" id="turnStats"></div>
+    <pre id="store">まだセッションがありません</pre>
+    <h2>会話</h2>
+    <div id="chat"><p class="note">下の欄から文字で話しかけられます。PTT押下 → 離す → 文字起こし確定 として流れます。</p></div>
+    <div class="sayrow"><input id="sayText" placeholder="話しかける (Enterで送信)"><button id="sayBtn">送信</button></div>
+    <div class="note" id="sayResult"></div>
+  </section>
   <section id="debugPanel" hidden>
     <h2>イベントを発行</h2>
     <p class="note">デバッガ(この画面)からハブへ送ります。source は debugger@dashboard です。既定の送り先はデバッグ用セッションです。</p>
@@ -120,7 +146,8 @@ const DOMAIN_COLORS = {
   ptt: "#ff6b9a", audio: "#9aa5b8", stt: "#4cc2ff", screen: "#5ad08a", game: "#ffd166",
   sheet: "#7bdff2", read: "#b8f35a", head: "#c792ea", tts: "#ffb347", state: "#f4f1de",
 };
-const PREFERRED = {eye: 180, mouth: 0, debugger: 90};
+const CABLE_LABEL = {head: "API (神経から呼ぶ)", keyboard: "HTTP"};
+const PREFERRED = {eye: 180, mouth: 0, debugger: 90, head: -90, keyboard: 135};
 const packets = [];
 let netLayout = new Map();
 
@@ -168,7 +195,7 @@ function drawNet() {
                  "stroke-width": 2, "stroke-dasharray": on ? "" : "6 6"}, cables);
     const label = svg("text", {x: (NET.cx + p.x) / 2, y: (NET.cy + p.y) / 2 - 9, fill: "#5d6678",
                  "font-size": 10, "text-anchor": "middle"}, cables);
-    label.textContent = "WebSocket";
+    label.textContent = CABLE_LABEL[name] || "WebSocket";
     const g = svg("g", {id: "node-" + name}, nodes);
     svg("rect", {x: p.x - 46, y: p.y - 20, width: 92, height: 40, rx: 10, fill: "#171a21",
                  stroke: on ? "var(--ok)" : "var(--bad)", "stroke-width": 1.5}, g);
@@ -201,8 +228,9 @@ function launchPacket(ev) {
   if (!netLayout.has(name)) drawNet();
   const p = netLayout.get(name); if (!p) return;
   const type = ev.envelope.type, color = DOMAIN_COLORS[type.split(".")[0]] || "#ffffff";
-  const from = ev.dir === "in" ? p : {x: NET.cx, y: NET.cy};
-  const to = ev.dir === "in" ? {x: NET.cx, y: NET.cy} : p;
+  const dir = dirOf(ev);
+  const from = dir === "in" ? p : {x: NET.cx, y: NET.cy};
+  const to = dir === "in" ? {x: NET.cx, y: NET.cy} : p;
   const g = svg("g", {}, $("packets"));
   svg("circle", {r: 6, fill: color, filter: "url(#glow)"}, g);
   const t = svg("text", {y: -10, fill: color, "font-size": 10, "text-anchor": "middle"}, g);
@@ -243,8 +271,12 @@ function pulse(name, dir) {
 }
 function compOf(ev) {
   if (ev.dir === "out") return ev.to;
-  return (ev.envelope.source || "").split("@")[0];
+  const e = ev.envelope;
+  if (e.type === "head.invoke") return "head";  // 神経から頭への呼び出し(プロセス内)を頭へのケーブルで見せる
+  const name = (e.source || "").split("@")[0];
+  return name === "nerve" ? null : name;  // 神経が自分で出したイベントはケーブルを通らない
 }
+function dirOf(ev) { return ev.envelope.type === "head.invoke" ? "out" : ev.dir; }
 function passes(ev) {
   const t = $("fType").value.trim(), s = $("fSession").value.trim();
   return (!t || ev.envelope.type.startsWith(t)) && (!s || ev.envelope.session_id === s);
@@ -273,6 +305,9 @@ function onEvent(ev) {
   if (ev.kind === "snapshot") {
     for (const [name, c] of comps) c.on = ev.components.includes(name);
     for (const name of ev.components) comps.set(name, {...(comps.get(name) || {}), on: true});
+    for (const n of ["head", "keyboard"]) if (comps.has(n)) comps.get(n).on = true;
+    for (const t of ev.sessions || []) turns.set(t.session_id, t);
+    renderSessionSel(); drawTurn();
     renderComps(); drawNet(); return;
   }
   if (ev.kind === "component") {
@@ -287,8 +322,127 @@ function onEvent(ev) {
       c.last = ev.at; c.n = (c.n || 0) + 1; comps.set(name, c);
     }
     events.push(ev); if (events.length > 2000) events.shift();
-    if (!paused) { renderComps(); renderRows(); pulse(name, ev.dir); launchPacket(ev); }
+    onChatEnvelope(ev.envelope);
+    if (!paused) { renderComps(); renderRows(); pulse(name, dirOf(ev)); launchPacket(ev); }
+    return;
   }
+  if (ev.kind === "turn") { onTurn(ev); return; }
+  if (ev.kind === "note") { addChat(ev.session_id, "error", ev.text, ""); return; }
+}
+
+// ---- ターン状態 -----------------------------------------------------------
+const PHASES = {
+  idle: {x: 60, y: 105, label: "待機"}, listening: {x: 180, y: 35, label: "録音"},
+  finalizing: {x: 300, y: 75, label: "確定待ち"}, thinking: {x: 270, y: 175, label: "思考"},
+  speaking: {x: 110, y: 180, label: "発話"},
+};
+const EDGES = [
+  ["idle", "listening"], ["listening", "finalizing"], ["finalizing", "thinking"], ["thinking", "speaking"],
+  ["speaking", "idle"], ["finalizing", "idle"], ["thinking", "idle"], ["idle", "thinking"],
+  ["thinking", "listening"], ["speaking", "listening"],
+];
+const turns = new Map();  // session_id -> 最新のターン状態
+let selectedSession = null, lastEdge = null, defaultSession = "main";
+
+function edgePath(a, b) {
+  const p = PHASES[a], q = PHASES[b];
+  const dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy), nx = -dy / len, ny = dx / len;
+  const k = 14;  // 行きと帰りが重ならないように少し曲げる
+  const mx = (p.x + q.x) / 2 + nx * k, my = (p.y + q.y) / 2 + ny * k;
+  const r = 30, sx = p.x + dx / len * r, sy = p.y + dy / len * r, ex = q.x - dx / len * r, ey = q.y - dy / len * r;
+  return `M${sx},${sy} Q${mx},${my} ${ex},${ey}`;
+}
+function drawTurn() {
+  const root = $("turn"); root.innerHTML = "";
+  const defs = svg("defs", {}, root);
+  for (const [id, c] of [["arr", "#3b4a63"], ["arrOn", "#4cc2ff"]]) {
+    const m = svg("marker", {id, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: "auto"}, defs);
+    svg("path", {d: "M0,0 L10,5 L0,10 z", fill: c}, m);
+  }
+  const t = turns.get(selectedSession);
+  const cur = t ? t.phase : null;
+  for (const [a, b] of EDGES) {
+    const on = lastEdge && lastEdge[0] === a && lastEdge[1] === b && t;
+    svg("path", {d: edgePath(a, b), fill: "none", stroke: on ? "#4cc2ff" : "#3b4a63", "stroke-width": on ? 2.5 : 1.2,
+                 "marker-end": `url(#${on ? "arrOn" : "arr"})`, filter: on ? "url(#glow)" : ""}, root);
+  }
+  for (const [name, p] of Object.entries(PHASES)) {
+    const active = name === cur;
+    svg("circle", {cx: p.x, cy: p.y, r: 28, fill: active ? "#16324a" : "#111722",
+                   stroke: active ? "#4cc2ff" : "#2a2f3a", "stroke-width": active ? 3 : 1.5}, root);
+    const tx = svg("text", {x: p.x, y: p.y + 4, fill: active ? "#e6e8ee" : "#8a93a6", "font-size": p.label.length > 3 ? 10 : 12,
+                            "font-weight": active ? 700 : 400, "text-anchor": "middle"}, root);
+    tx.textContent = p.label;
+  }
+  if (!t) {
+    const e = svg("text", {x: 180, y: 112, fill: "#8a93a6", "font-size": 11, "text-anchor": "middle"}, root);
+    e.textContent = "このセッションはまだ動いていません";
+  }
+  const st = $("turnStats"); st.innerHTML = "";
+  if (t) {
+    const items = [["状態", PHASES[t.phase]?.label || t.phase], ["結果キュー", t.queue],
+                   ["呼び出し中の頭", t.in_flight ?? "なし"], ["再生中", t.speaking ?? "なし"],
+                   ["頭", t.head ? `${t.head.name} / ${t.head.model}` : "?"]];
+    if (t.input) items.push(["直前の入力", t.input]);
+    for (const [k, v] of items) { const b = document.createElement("span"); b.className = "badge"; b.textContent = `${k}: ${v}`; st.append(b); }
+    const {recent, ...store} = t.store || {};
+    $("store").textContent = JSON.stringify(store, null, 2);
+  } else { $("store").textContent = "まだセッションがありません"; }
+}
+function renderSessionSel() {
+  const sel = $("sessionSel"), names = new Set([defaultSession, ...turns.keys()]);
+  sel.innerHTML = "";
+  for (const n of [...names].sort()) { const o = document.createElement("option"); o.value = o.textContent = n; sel.append(o); }
+  sel.value = selectedSession;
+}
+function onTurn(t) {
+  const known = turns.has(t.session_id);
+  turns.set(t.session_id, t);
+  if (!known) renderSessionSel();
+  if (t.session_id === selectedSession) {
+    if (t.prev && t.prev !== t.phase) lastEdge = [t.prev, t.phase];
+    if (!paused) drawTurn();
+  }
+}
+
+// ---- 会話 -----------------------------------------------------------------
+const chats = new Map();  // session_id -> [{role, text, meta}]
+function addChat(session, role, text, meta) {
+  if (!chats.has(session)) chats.set(session, []);
+  const list = chats.get(session); list.push({role, text, meta}); if (list.length > 200) list.shift();
+  if (session === selectedSession) renderChat();
+}
+function onChatEnvelope(e) {
+  const p = e.payload || {};
+  if (e.type === "stt.final" && (p.text || "").trim()) addChat(e.session_id, "player", p.text, e.source);
+  if (e.type === "head.reply") {
+    const meta = [e.source, p.model, p.latency_ms != null ? p.latency_ms + "ms" : null,
+                  p.repair_stage ? "修復 stage " + p.repair_stage : null].filter(Boolean).join(" · ");
+    if (p.ok === false) addChat(e.session_id, "error", "頭の出力を使えませんでした: " + (p.error || ""), meta);
+    else if (p.speak && (p.message || "").trim()) addChat(e.session_id, "companion", p.message, meta);
+    else addChat(e.session_id, "silent", "(黙った)", meta);
+  }
+}
+function renderChat() {
+  const el = $("chat"), list = chats.get(selectedSession) || [];
+  el.innerHTML = "";
+  if (!list.length) { el.innerHTML = '<p class="note">下の欄から文字で話しかけられます。PTT押下 → 離す → 文字起こし確定 として流れます。</p>'; return; }
+  for (const m of list) {
+    const d = document.createElement("div"); d.className = "msg " + m.role; d.textContent = m.text;
+    if (m.meta) { const s = document.createElement("span"); s.className = "meta"; s.textContent = m.meta; d.append(s); }
+    el.append(d);
+  }
+  el.scrollTop = el.scrollHeight;
+}
+function selectSession(name) {
+  selectedSession = name; lastEdge = null; renderSessionSel(); drawTurn(); renderChat();
+}
+async function say() {
+  const text = $("sayText").value.trim(); if (!text) return;
+  $("sayText").value = "";
+  const res = await fetch("/api/say", {method: "POST", headers: {"content-type": "application/json"},
+                                       body: JSON.stringify({text, session_id: selectedSession})});
+  $("sayResult").textContent = res.ok ? "" : "送れませんでした " + res.status;
 }
 function connect() {
   const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/observe/ws");
@@ -307,6 +461,14 @@ async function init() {
   const info = await (await fetch("/api/info")).json();
   // つながっていなくても図に出すコンポーネント(オフライン表示)
   for (const name of info.known_components || []) if (!comps.has(name)) comps.set(name, {on: false});
+  // 頭はWSではなく神経のプロセス内から呼ぶ。設定されていれば常にオンラインとして描く
+  if (info.head) comps.set("head", {...(comps.get("head") || {}), on: true});
+  comps.set("keyboard", {...(comps.get("keyboard") || {}), on: true});  // 「話しかける」欄(HTTP)
+  defaultSession = info.default_session || "main"; selectedSession = defaultSession;
+  renderSessionSel(); drawTurn();
+  $("sessionSel").onchange = () => selectSession($("sessionSel").value);
+  $("sayBtn").onclick = say;
+  $("sayText").onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) say(); };
   if (info.debug) {
     $("debugBadge").hidden = false; $("debugPanel").hidden = false; $("main").className = "";
     for (const t of EVENT_TYPES) { const o = document.createElement("option"); o.value = o.textContent = t; $("pType").append(o); }
@@ -321,7 +483,7 @@ async function init() {
       publish($("pType").value, payload, $("pSession").value);
     };
   }
-  $("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "再開" : "一時停止"; if (!paused) { renderComps(); renderRows(); } };
+  $("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "再開" : "一時停止"; if (!paused) { renderComps(); renderRows(); drawTurn(); } };
   $("clear").onclick = () => { events.length = 0; renderRows(); $("detail").textContent = ""; };
   $("fType").oninput = renderRows; $("fSession").oninput = renderRows;
   renderComps(); drawLegend(); drawNet(); requestAnimationFrame(animate); connect();

@@ -1,0 +1,201 @@
+"""頭(LLM)の呼び出し口。設定で1つ選ぶ。フォールバックは持たない。
+
+- FakeHead: 決まった返事をする偽物。テストとオフラインの動作確認用
+- OpenAICompatHead: OpenAI互換の chat.completions(OpenRouter、OpenAI、ローカルの互換サーバなど)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+import httpx
+
+from guide.head.output import HEAD_OUTPUT_SCHEMA, SYSTEM_REPAIR_PROMPT, SystemRepair
+
+Messages = Sequence[Mapping[str, str]]
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    model: str
+    usage: dict[str, Any] = field(default_factory=dict[str, Any])
+
+
+class Head(Protocol):
+    name: str
+    """head.reply の source に使う(head@<name>)。"""
+    model: str
+
+    async def complete(self, messages: Messages) -> Completion: ...
+
+
+_UTTERANCE_RE = re.compile(r"^プレイヤーに話しかけられた: (.*)$", re.MULTILINE)
+
+
+def fake_reply(messages: Messages) -> str:
+    """プロンプトから今回のきっかけを読み、決まった返事のJSONを作る。"""
+    user = messages[-1]["content"] if messages else ""
+    m = _UTTERANCE_RE.search(user)
+    if m:
+        return json.dumps(
+            {
+                "speak": True,
+                "message": f"「{m.group(1)}」って言ったね。",
+                "tool_calls": [],
+                "state_update": {},
+            },
+            ensure_ascii=False,
+        )
+    if "# 届いた結果" in user:
+        return json.dumps(
+            {"speak": True, "message": "結果が届いたよ。", "tool_calls": [], "state_update": {}},
+            ensure_ascii=False,
+        )
+    return json.dumps({"speak": False, "message": "", "tool_calls": [], "state_update": {}})
+
+
+class FakeHead:
+    """偽物の頭。replies を渡すとその順に返し、尽きたら fake_reply に戻る。"""
+
+    name = "fake"
+
+    def __init__(
+        self,
+        replies: Sequence[str] = (),
+        responder: Callable[[Messages], str] = fake_reply,
+    ) -> None:
+        self.model = "fake"
+        self._replies = list(replies)
+        self._responder = responder
+        self.calls: list[list[dict[str, str]]] = []
+
+    async def complete(self, messages: Messages) -> Completion:
+        self.calls.append([dict(m) for m in messages])
+        text = self._replies.pop(0) if self._replies else self._responder(messages)
+        return Completion(text=text, model=self.model)
+
+
+class HeadError(RuntimeError):
+    pass
+
+
+class OpenAICompatHead:
+    """OpenAI互換API。structured=True なら response_format に JSONスキーマを渡す。"""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        api_key: str | None,
+        model: str,
+        structured: bool = True,
+        timeout: float = 30.0,
+        name: str = "openai",
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.name = name
+        self.model = model
+        self._url = base_url.rstrip("/") + "/chat/completions"
+        self._api_key = api_key
+        self._structured = structured
+        self._client = client or httpx.AsyncClient(timeout=timeout)
+
+    def _headers(self) -> dict[str, str]:
+        h = {"content-type": "application/json"}
+        if self._api_key:
+            h["authorization"] = f"Bearer {self._api_key}"
+        return h
+
+    async def _post(self, body: dict[str, Any]) -> Completion:
+        res = await self._client.post(self._url, headers=self._headers(), json=body)
+        if res.status_code >= 400:
+            raise HeadError(f"HTTP {res.status_code}: {res.text[:500]}")
+        data = res.json()
+        try:
+            text = data["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError) as e:
+            raise HeadError(f"unexpected response: {str(data)[:500]}") from e
+        return Completion(
+            text=text, model=data.get("model", self.model), usage=data.get("usage") or {}
+        )
+
+    async def complete(self, messages: Messages) -> Completion:
+        body: dict[str, Any] = {"model": self.model, "messages": [dict(m) for m in messages]}
+        if self._structured:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "head_reply",
+                    "strict": False,
+                    "schema": HEAD_OUTPUT_SCHEMA,
+                },
+            }
+        return await self._post(body)
+
+    def as_system_repair(self) -> SystemRepair:
+        """このクライアントをシステムモデル(出力の補正)として使う。"""
+
+        async def repair(raw: str) -> str:
+            c = await self.complete(
+                [
+                    {"role": "system", "content": SYSTEM_REPAIR_PROMPT},
+                    {"role": "user", "content": raw},
+                ]
+            )
+            return c.text
+
+        return repair
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+
+
+def _flag(value: str | None, default: bool) -> bool:
+    if value is None or value == "":
+        return default
+    return value.lower() in ("1", "true", "yes", "on")
+
+
+def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRepair | None]:
+    """環境変数から頭とシステムモデルを作る。
+
+    - GUIDE_HEAD: fake(既定) / openai
+    - GUIDE_HEAD_BASE_URL: 既定は OpenRouter
+    - GUIDE_HEAD_API_KEY
+    - GUIDE_HEAD_MODEL: openai のとき必須
+    - GUIDE_HEAD_STRUCTURED: 1(既定)で構造化出力を使う
+    - GUIDE_SYSTEM_MODEL: 指定すると、同じ接続先のそのモデルを出力の補正に使う
+    """
+    e = os.environ if env is None else env
+    kind = e.get("GUIDE_HEAD", "fake").lower()
+    if kind == "fake":
+        return FakeHead(), None
+    if kind != "openai":
+        raise ValueError(f"GUIDE_HEAD must be fake or openai, got {kind!r}")
+    model = e.get("GUIDE_HEAD_MODEL")
+    if not model:
+        raise ValueError("GUIDE_HEAD_MODEL is required when GUIDE_HEAD=openai")
+    base_url = e.get("GUIDE_HEAD_BASE_URL") or DEFAULT_BASE_URL
+    api_key = e.get("GUIDE_HEAD_API_KEY")
+    head = OpenAICompatHead(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        structured=_flag(e.get("GUIDE_HEAD_STRUCTURED"), True),
+    )
+    repair: SystemRepair | None = None
+    system_model = e.get("GUIDE_SYSTEM_MODEL")
+    if system_model:
+        repair = OpenAICompatHead(
+            base_url=base_url, api_key=api_key, model=system_model, name="system"
+        ).as_system_repair()
+    return head, repair

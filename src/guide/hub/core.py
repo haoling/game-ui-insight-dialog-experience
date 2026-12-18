@@ -78,6 +78,10 @@ class Hub:
                 await handler(env)
         return True
 
+    def emit(self, ev: TapEvent) -> None:
+        """封筒以外の出来事(ターン状態の変化など)をタップに流す。"""
+        self._emit(ev)
+
     def _emit(self, ev: TapEvent) -> None:
         ev = {"at": datetime.now(UTC).isoformat(), **ev}
         for tap in list(self._taps):

@@ -5,6 +5,8 @@
 - GUIDE_PORT(既定 8765)
 - GUIDE_RECORD_DIR(指定するとイベントをJSONLに記録する)
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
+- GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
+- GUIDE_CHARACTER_FILE / GUIDE_GAME_PROFILE_FILE / GUIDE_ADVANCED_FILE(プロンプトの層2〜4)
 """
 
 from __future__ import annotations
@@ -15,7 +17,23 @@ from pathlib import Path
 
 import uvicorn
 
+from guide.head import PromptLayers, head_from_env
+from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
+from guide.session import SessionManager
+
+
+def _read(name: str, default: str = "") -> str:
+    path = os.environ.get(name)
+    return Path(path).read_text(encoding="utf-8") if path else default
+
+
+def layers_from_env() -> PromptLayers:
+    return PromptLayers(
+        game_profile=_read("GUIDE_GAME_PROFILE_FILE"),
+        character=_read("GUIDE_CHARACTER_FILE", DEFAULT_CHARACTER),
+        advanced=_read("GUIDE_ADVANCED_FILE"),
+    )
 
 
 def main() -> None:
@@ -27,7 +45,10 @@ def main() -> None:
         name = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + ".jsonl"
         recorder = JsonlRecorder(Path(record_dir) / name)
     debug = os.environ.get("GUIDE_DEBUG", "") in ("1", "true", "yes")
-    app = create_app(Hub(recorder=recorder), debug=debug)
+    hub = Hub(recorder=recorder)
+    head, system_repair = head_from_env()
+    sessions = SessionManager(hub, head, system_repair=system_repair, layers=layers_from_env())
+    app = create_app(hub, debug=debug, sessions=sessions)
     try:
         uvicorn.run(app, host=host, port=port)
     finally:
