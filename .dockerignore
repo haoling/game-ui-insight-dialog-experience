@@ -5,3 +5,4 @@
 .hypothesis
 recordings
 **/__pycache__
+.env

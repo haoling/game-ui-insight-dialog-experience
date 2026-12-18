@@ -23,13 +23,14 @@
 | Docker / docker compose | 別のマシンで動かしたい人 | `docker compose up -d` |
 | Kubernetes | 自宅k8sがある人 | `Dockerfile` のイメージを使う |
 
-設定は環境変数で渡します。
+設定は環境変数で渡します。起動したフォルダに `.env` があれば自動で読みます(`.env.example` をコピーして使います。すでに設定されている環境変数のほうが優先です)。
 
 | 変数 | 既定 | 内容 |
 | --- | --- | --- |
 | `GUIDE_HOST` | `127.0.0.1`(Dockerでは `0.0.0.0`) | 待ち受けるアドレス |
 | `GUIDE_PORT` | `8765` | 待ち受けるポート |
 | `GUIDE_RECORD_DIR` | 未設定(Dockerでは `/data/recordings`) | 指定するとイベントをJSONLに記録する |
+| `GUIDE_ENV_FILE` | `.env` | 起動時に読む `.env` の場所 |
 | `GUIDE_DEBUG` | 未設定 | `1` でダッシュボードからのイベント発行を有効にする(開発用) |
 | `GUIDE_HEAD` | `fake` | 頭の実装。`fake`(決まった返事をする偽物)か `openai`(OpenAI互換API) |
 | `GUIDE_HEAD_BASE_URL` | `https://openrouter.ai/api/v1` | OpenAI互換APIの接続先 |
