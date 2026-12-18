@@ -1,6 +1,7 @@
 """状態ストア(session_id 単位)。頭はステートレスなので、記憶はここに置く。
 
-今はメモリ上だけに持つ。recent の要約(システムモデル)や永続化は後で足す。
+中身はメモリ上に持ち、変わるたびに ``guide.statedb.StateDB``(SQLite)へ書く。
+recent の要約(システムモデル)は後で足す。
 """
 
 from __future__ import annotations
@@ -17,6 +18,16 @@ class Exchange:
     text: str
 
 
+@dataclass(frozen=True)
+class GameEventNote:
+    """最近のゲームの出来事(game.log)。頭とダッシュボードに見せる。"""
+
+    ts: str
+    kind: str
+    text: str
+    notable: bool = False
+
+
 @dataclass
 class StateStore:
     game: str | None = None
@@ -25,11 +36,18 @@ class StateStore:
     progress: dict[str, Any] = field(default_factory=dict[str, Any])
     recent: list[Exchange] = field(default_factory=list[Exchange])
     recent_limit: int = 20
+    events: list[GameEventNote] = field(default_factory=list[GameEventNote])
+    events_limit: int = 20
 
     def remember(self, role: Role, text: str) -> None:
         self.recent.append(Exchange(role, text))
         if len(self.recent) > self.recent_limit:
             del self.recent[: len(self.recent) - self.recent_limit]
+
+    def note_event(self, note: GameEventNote) -> None:
+        self.events.append(note)
+        if len(self.events) > self.events_limit:
+            del self.events[: len(self.events) - self.events_limit]
 
     def apply(self, update: dict[str, Any]) -> dict[str, Any]:
         """頭の state_update を当てる。実際に変わったキーだけを返す(state.changed に載せる)。
@@ -63,4 +81,33 @@ class StateStore:
             "facts": self.facts,
             "progress": self.progress,
             "recent": [{"role": e.role, "text": e.text} for e in self.recent],
+            "events": [
+                {"ts": n.ts, "kind": n.kind, "text": n.text, "notable": n.notable}
+                for n in self.events
+            ],
         }
+
+    @classmethod
+    def from_json(cls, data: dict[str, Any]) -> StateStore:
+        store = cls(
+            game=data.get("game"),
+            goal=data.get("goal"),
+            facts=dict(data.get("facts") or {}),
+            progress=dict(data.get("progress") or {}),
+        )
+        recent = cast(list[dict[str, Any]], data.get("recent") or [])
+        for r in recent:
+            role = r.get("role")
+            if role == "player" or role == "companion":
+                store.remember(role, str(r.get("text", "")))
+        events = cast(list[dict[str, Any]], data.get("events") or [])
+        for n in events:
+            store.note_event(
+                GameEventNote(
+                    ts=str(n.get("ts", "")),
+                    kind=str(n.get("kind", "")),
+                    text=str(n.get("text", "")),
+                    notable=bool(n.get("notable", False)),
+                )
+            )
+        return store

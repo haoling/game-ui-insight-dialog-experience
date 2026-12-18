@@ -1,6 +1,10 @@
 services:
   nerve:
     build: .
+    # .env があれば渡す(無くても起動する)
+    env_file:
+      - path: .env
+        required: false
     ports:
       - "8765:8765"
     volumes:

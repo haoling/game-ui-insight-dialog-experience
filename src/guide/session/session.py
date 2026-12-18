@@ -14,11 +14,13 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from guide.games import rules_for
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
 from guide.protocol import Envelope, EventType
-from guide.state import StateStore
+from guide.state import GameEventNote, StateStore
+from guide.statedb import StateDB
 from guide.turn import (
     ApplyStateUpdate,
     CancelHead,
@@ -99,6 +101,7 @@ class Session:
         layers: PromptLayers | None = None,
         game: str | None = None,
         clock: Callable[[], float] = time.monotonic,
+        db: StateDB | None = None,
     ) -> None:
         self.session_id = session_id
         self.hub = hub
@@ -107,7 +110,10 @@ class Session:
         self.layers = layers or PromptLayers()
         self.clock = clock
         self.state = TurnState()
-        self.store = StateStore(game=game)
+        self.db = db
+        loaded = db.load(session_id) if db is not None else None
+        self.store = loaded if loaded is not None else StateStore(game=game)
+        self._dirty = False
         self.inbox: asyncio.Queue[Envelope] = asyncio.Queue()
         self._head_task: asyncio.Task[None] | None = None
         self._head_trigger: Envelope | None = None
@@ -152,8 +158,17 @@ class Session:
                 self.inbox.task_done()
 
     async def handle(self, env: Envelope) -> None:
+        try:
+            await self._handle(env)
+        finally:
+            self._flush()
+
+    async def _handle(self, env: Envelope) -> None:
         if env.game and self.store.game is None:
             self.store.game = env.game
+            self._dirty = True
+        if env.type == "game.log" and not await self._game_log(env):
+            return
         inp = to_input(env, self.clock())
         if inp is None:
             return
@@ -163,6 +178,34 @@ class Session:
         self._emit_turn(prev, env, cmds)
         for cmd in cmds:
             await self._execute(cmd, env)
+
+    # ---- ゲームのログ ----------------------------------------------------
+
+    async def _game_log(self, env: Envelope) -> bool:
+        """game.log を状態ストアに当てて記録する。ターン制御に渡すべきなら True。"""
+        rules = rules_for(env.game or self.store.game)
+        reduced = rules.reduce(self.store, env.payload)
+        kind = str(env.payload.get("kind", "log"))
+        db = self.db
+        if db is not None and not db.add_event(env, kind, reduced.notable, reduced.summary):
+            return False  # 記録済み(再送)なら二度当てない
+        self.store.note_event(
+            GameEventNote(
+                ts=env.ts.isoformat(), kind=kind, text=reduced.summary, notable=reduced.notable
+            )
+        )
+        self._dirty = True
+        changed = self.store.apply(reduced.update) if reduced.update else {}
+        if changed:
+            await self._send_mouth(env, "state.changed", changed)
+        if not reduced.notable:
+            self._emit_turn(self.state.phase, env, [])
+        return reduced.notable
+
+    def _flush(self) -> None:
+        if self._dirty and self.db is not None:
+            self.db.save(self.session_id, self.store)
+        self._dirty = False
 
     # ---- 命令の実行 ------------------------------------------------------
 
@@ -181,6 +224,7 @@ class Session:
                 await self._invoke_head(cmd, cause)
             case Speak(utterance_id=utt, message=message):
                 self.store.remember("companion", message)
+                self._dirty = True
                 delivered = await self._send_mouth(
                     cause, "tts.play", {"utterance_id": utt, "text": message}
                 )
@@ -207,6 +251,7 @@ class Session:
             case ApplyStateUpdate(update=update):
                 changed = self.store.apply(update)
                 if changed:
+                    self._dirty = True
                     await self._send_mouth(cause, "state.changed", changed)
                     self._emit_turn(self.state.phase, cause, [])
             case RequestRead(scene=scene, frame_ref=frame_ref):
@@ -225,6 +270,7 @@ class Session:
     async def _invoke_head(self, cmd: InvokeHead, cause: Envelope) -> None:
         if cmd.trigger == "utterance" and cmd.utterance:
             self.store.remember("player", cmd.utterance)
+            self._dirty = True
         messages = build_messages(self.layers, self.store, cmd)
         invoke = cause.child(
             "head.invoke",

@@ -1,0 +1,14 @@
+[18Dec2026 21:00:01.000] [main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: ModLauncher running: args [--username, haoling, --version, 1.21.1]
+[18Dec2026 21:00:05.120] [Render thread/INFO] [net.minecraft.client.Minecraft/]: Setting user: haoling
+[18Dec2026 21:00:40.500] [Render thread/WARN] [mekanism/Mekanism]: some harmless warning
+[18Dec2026 21:01:10.000] [Server thread/INFO] [minecraft/IntegratedServer]: Starting integrated minecraft server version 1.21.1
+[18Dec2026 21:01:10.300] [Server thread/INFO] [minecraft/MinecraftServer]: Preparing level "メカニズム工場"
+[18Dec2026 21:01:20.000] [Server thread/INFO] [minecraft/MinecraftServer]: haolingがゲームに参加しました
+[18Dec2026 21:01:20.050] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] haolingがゲームに参加しました
+[18Dec2026 21:05:00.000] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] haolingが進捗[石器時代]を達成しました
+[18Dec2026 21:07:00.000] [Server thread/INFO] [minecraft/MinecraftServer]: haolingはゾンビに殺された
+[18Dec2026 21:07:00.010] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] haolingはゾンビに殺された
+[18Dec2026 21:08:00.000] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] haolingが挑戦[完全に冷却された]を完了しました
+[18Dec2026 21:09:00.000] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [Not Secure] [CHAT] <haoling> 銅が足りない
+[18Dec2026 21:10:00.000] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] haolingは溶岩遊泳を試みた
+[18Dec2026 21:20:00.000] [Server thread/INFO] [minecraft/MinecraftServer]: Stopping server

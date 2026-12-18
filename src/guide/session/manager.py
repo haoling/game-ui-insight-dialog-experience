@@ -11,6 +11,7 @@ from guide.head.output import SystemRepair
 from guide.hub.core import Hub
 from guide.protocol import Envelope
 from guide.session.session import Session
+from guide.statedb import StateDB
 
 
 class SessionManager:
@@ -22,12 +23,14 @@ class SessionManager:
         system_repair: SystemRepair | None = None,
         layers: PromptLayers | None = None,
         clock: Callable[[], float] | None = None,
+        db: StateDB | None = None,
     ) -> None:
         self.hub = hub
         self.head = head
         self.system_repair = system_repair
         self.layers = layers or PromptLayers()
         self._clock = clock
+        self.db = db
         self.sessions: dict[str, Session] = {}
         hub.subscribe("", self._route)
 
@@ -42,6 +45,7 @@ class SessionManager:
                 system_repair=self.system_repair,
                 layers=self.layers,
                 game=game,
+                db=self.db,
                 **kw,
             )
             self.sessions[session_id] = s

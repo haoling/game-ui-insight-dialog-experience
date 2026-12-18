@@ -107,6 +107,17 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
             await hub.publish(env)
         return {"session_id": session_id, "trace_id": down.trace_id}
 
+    @app.get("/api/game-events")
+    async def game_events(  # pyright: ignore[reportUnusedFunction]
+        session_id: str | None = None, limit: int = 50
+    ) -> dict[str, object]:
+        """状態ストア(SQLite)に入った game.log を新しい順に返す。"""
+        db = sessions.db if sessions is not None else None
+        if db is None:
+            raise HTTPException(status_code=404, detail="state db is not configured")
+        sid = session_id or MAIN_SESSION
+        return {"session_id": sid, "events": db.events(sid, max(1, min(limit, 500)))}
+
     @app.get("/dashboard", response_class=HTMLResponse)
     async def dashboard() -> str:  # pyright: ignore[reportUnusedFunction]
         return files("guide.hub").joinpath("static/dashboard.html").read_text(encoding="utf-8")

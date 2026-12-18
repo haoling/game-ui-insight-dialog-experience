@@ -11,10 +11,12 @@ dependencies = [
     "json-repair>=0.30",
     "pydantic>=2.10",
     "uvicorn[standard]>=0.32",
+    "websockets>=13",
 ]
 
 [project.scripts]
 guide-nerve = "guide.__main__:main"
+guide-eye-minecraft = "guide.eye.minecraft:main"
 
 [dependency-groups]
 dev = [
