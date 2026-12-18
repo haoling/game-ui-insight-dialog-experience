@@ -1,0 +1,109 @@
+# pyright: basic
+from typing import Any
+
+import anyio
+from fastapi.testclient import TestClient
+
+from guide.hub import Hub, create_app
+from guide.hub.observe import ObserverQueue
+from guide.protocol import Envelope
+
+
+def env(type_: str = "game.log", **kw: object) -> Envelope:
+    base: dict[str, object] = {"type": type_, "source": "eye@gamepc", "session_id": "s1"}
+    base.update(kw)
+    return Envelope.model_validate(base)
+
+
+async def test_taps_see_in_out_and_components() -> None:
+    hub = Hub()
+    seen: list[dict[str, Any]] = []
+    hub.add_tap(seen.append)
+
+    async def sender(e: Envelope) -> None:
+        pass
+
+    hub.connect("mouth", sender)
+    await hub.publish(env("ptt.down"))
+    await hub.send_to("mouth", env("tts.stop", source="nerve@home"))
+    hub.disconnect("mouth")
+    kinds = [(e["kind"], e.get("dir") or e.get("status")) for e in seen]
+    assert kinds == [
+        ("component", "connected"),
+        ("envelope", "in"),
+        ("envelope", "out"),
+        ("component", "disconnected"),
+    ]
+    assert seen[1]["envelope"]["type"] == "ptt.down"
+    assert seen[2]["to"] == "mouth"
+
+
+async def test_duplicates_are_not_tapped() -> None:
+    hub = Hub()
+    seen: list[dict[str, Any]] = []
+    hub.add_tap(seen.append)
+    e = env()
+    await hub.publish(e)
+    await hub.publish(e)
+    assert len(seen) == 1
+
+
+def test_observer_queue_drops_oldest() -> None:
+    async def main() -> None:
+        q = ObserverQueue(maxsize=2)
+        for i in range(5):
+            q.put({"i": i})
+        assert q.dropped == 3
+        assert (await q.get())["i"] == 3
+        assert (await q.get())["i"] == 4
+
+    anyio.run(main)
+
+
+def test_dashboard_page_and_info() -> None:
+    client = TestClient(create_app(Hub()))
+    assert "GUIDE nerve" in client.get("/dashboard").text
+    assert client.get("/api/info").json() == {"debug": False, "debug_session": "debug"}
+
+
+def test_debug_publish_disabled_by_default() -> None:
+    client = TestClient(create_app(Hub()))
+    assert client.post("/debug/publish", json={"type": "ptt.down"}).status_code == 404
+
+
+def test_debug_publish_goes_through_hub_and_observer() -> None:
+    hub = Hub()
+    got: list[Envelope] = []
+
+    async def on_any(e: Envelope) -> None:
+        got.append(e)
+
+    hub.subscribe("", on_any)
+    client = TestClient(create_app(hub, debug=True))
+    with client.websocket_connect("/observe/ws") as obs:
+        assert obs.receive_json() == {"kind": "snapshot", "components": []}
+        res = client.post("/debug/publish", json={"type": "ptt.down", "payload": {"origin": "pc"}})
+        assert res.status_code == 200
+        ev = obs.receive_json()
+    assert ev["kind"] == "envelope"
+    assert ev["dir"] == "in"
+    assert ev["envelope"]["source"] == "debug@dashboard"
+    assert ev["envelope"]["session_id"] == "debug"
+    assert [e.type for e in got] == ["ptt.down"]
+    assert got[0].source == "debug@dashboard"
+
+
+def test_debug_publish_rejects_unknown_type() -> None:
+    client = TestClient(create_app(Hub(), debug=True))
+    assert client.post("/debug/publish", json={"type": "nope"}).status_code == 422
+
+
+def test_observer_sees_component_connect() -> None:
+    client = TestClient(create_app(Hub()))
+    with client.websocket_connect("/observe/ws") as obs:
+        obs.receive_json()
+        with client.websocket_connect("/ws/eye"):
+            ev = obs.receive_json()
+            assert ev["kind"] == "component"
+            assert ev["component"] == "eye"
+            assert ev["status"] == "connected"

@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GUIDE nerve dashboard</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --muted: #8a93a6;
+    --in: #4cc2ff; --out: #ffb347; --ok: #5ad08a; --bad: #ff6b6b; --debug: #c792ea;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.5 system-ui, sans-serif; }
+  header { display: flex; gap: 12px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  .badge { padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .badge.ok { color: var(--ok); border-color: var(--ok); }
+  .badge.bad { color: var(--bad); border-color: var(--bad); }
+  .badge.debug { color: var(--debug); border-color: var(--debug); }
+  main { display: grid; grid-template-columns: 240px 1fr 320px; height: calc(100vh - 45px); }
+  main.nodebug { grid-template-columns: 240px 1fr; }
+  section { border-right: 1px solid var(--line); overflow: auto; padding: 12px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 8px; }
+  .comp { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px; margin-bottom: 6px;
+          border: 1px solid var(--line); border-radius: 8px; background: var(--panel); transition: box-shadow .3s; }
+  .comp.pulse-in { box-shadow: 0 0 0 2px var(--in); }
+  .comp.pulse-out { box-shadow: 0 0 0 2px var(--out); }
+  .comp .name { font-weight: 600; }
+  .comp .meta { color: var(--muted); font-size: 11px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+  .dot.on { background: var(--ok); } .dot.off { background: var(--bad); }
+  .filters { display: flex; gap: 8px; margin-bottom: 8px; }
+  input, select, textarea, button { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+          border-radius: 6px; padding: 6px 8px; font: inherit; }
+  button { cursor: pointer; } button:hover { border-color: var(--in); }
+  table { width: 100%; border-collapse: collapse; font-family: ui-monospace, monospace; font-size: 12px; }
+  td { padding: 3px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  tr { cursor: pointer; } tr:hover td { background: #1d212a; }
+  .dir-in { color: var(--in); } .dir-out { color: var(--out); } .src-debug { color: var(--debug); }
+  pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; white-space: pre-wrap;
+        word-break: break-all; font-size: 12px; }
+  .quick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  label { display: block; color: var(--muted); margin: 8px 0 4px; }
+  textarea { width: 100%; height: 120px; font-family: ui-monospace, monospace; }
+  .note { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GUIDE nerve</h1>
+  <span id="conn" class="badge bad">切断</span>
+  <span id="debugBadge" class="badge debug" hidden>DEBUG</span>
+  <span class="badge" id="count">0 events</span>
+  <span class="badge" id="dropped" hidden></span>
+  <span style="flex:1"></span>
+  <button id="pause">一時停止</button>
+  <button id="clear">クリア</button>
+</header>
+<main id="main" class="nodebug">
+  <section>
+    <h2>コンポーネント</h2>
+    <div id="comps"></div>
+  </section>
+  <section>
+    <h2>イベントの流れ</h2>
+    <div class="filters">
+      <input id="fType" placeholder="type で絞り込み (例 ptt)">
+      <input id="fSession" placeholder="session_id">
+    </div>
+    <table><tbody id="rows"></tbody></table>
+    <h2 style="margin-top:12px">選んだイベント</h2>
+    <pre id="detail">行をクリックすると中身を表示します</pre>
+  </section>
+  <section id="debugPanel" hidden>
+    <h2>イベントを発行</h2>
+    <p class="note">source は debug@dashboard になります。既定の送り先はデバッグ用セッションです。</p>
+    <div class="quick">
+      <button data-q="ptt.down">PTT押下</button>
+      <button data-q="ptt.up">PTT離す</button>
+      <button data-q="stt.final">文字起こし</button>
+      <button data-q="tts.done">再生完了</button>
+      <button data-q="screen.classified">画面分類</button>
+    </div>
+    <label>type</label>
+    <select id="pType"></select>
+    <label>session_id</label>
+    <input id="pSession" style="width:100%">
+    <label>payload (JSON)</label>
+    <textarea id="pPayload">{}</textarea>
+    <div style="margin-top:8px"><button id="send">発行</button> <span id="sendResult" class="note"></span></div>
+  </section>
+</main>
+<script>
+const EVENT_TYPES = ["ptt.down","ptt.up","audio.capture.start","audio.capture.stop","audio.chunk","stt.final",
+  "screen.changed","screen.classified","game.log","sheet.request","sheet.ready","read.request","read.result",
+  "head.invoke","head.reply","tts.play","tts.stop","tts.done","state.changed"];
+const QUICK = {
+  "ptt.down": {origin: "pc"}, "ptt.up": {origin: "pc"},
+  "stt.final": {text: "テストです", lang: "ja", confidence: 1.0},
+  "tts.done": {utterance_id: 1, interrupted: false},
+  "screen.classified": {frame_ref: "gamepc:ring:0", scene: "debug.scene", confidence: 1.0},
+};
+const $ = (id) => document.getElementById(id);
+const comps = new Map();
+const events = [];
+let paused = false, total = 0;
+
+function renderComps() {
+  const el = $("comps"); el.innerHTML = "";
+  if (comps.size === 0) { el.innerHTML = '<p class="note">まだ何もつながっていません</p>'; return; }
+  for (const [name, c] of [...comps].sort()) {
+    const d = document.createElement("div"); d.className = "comp"; d.id = "comp-" + name;
+    const left = document.createElement("div");
+    const nm = document.createElement("div"); nm.className = "name";
+    const dot = document.createElement("span"); dot.className = "dot " + (c.on ? "on" : "off");
+    nm.append(dot, document.createTextNode(name));
+    const meta = document.createElement("div"); meta.className = "meta";
+    meta.textContent = c.last ? "最終 " + new Date(c.last).toLocaleTimeString() : "受信なし";
+    left.append(nm, meta);
+    const cnt = document.createElement("div"); cnt.className = "meta"; cnt.textContent = (c.n || 0) + " 件";
+    d.append(left, cnt); el.append(d);
+  }
+}
+function pulse(name, dir) {
+  const d = $("comp-" + name); if (!d) return;
+  d.classList.add("pulse-" + dir); setTimeout(() => d.classList.remove("pulse-" + dir), 300);
+}
+function compOf(ev) {
+  if (ev.dir === "out") return ev.to;
+  return (ev.envelope.source || "").split("@")[0];
+}
+function passes(ev) {
+  const t = $("fType").value.trim(), s = $("fSession").value.trim();
+  return (!t || ev.envelope.type.startsWith(t)) && (!s || ev.envelope.session_id === s);
+}
+function renderRows() {
+  const body = $("rows"); body.innerHTML = "";
+  for (const ev of events.filter(passes).slice(-300).reverse()) {
+    const e = ev.envelope, tr = document.createElement("tr");
+    const cells = [
+      new Date(ev.at).toLocaleTimeString(),
+      ev.dir === "in" ? "→ hub" : "hub → " + ev.to,
+      e.type, e.source, e.session_id, e.trace_id.slice(0, 8),
+    ];
+    cells.forEach((v, i) => {
+      const td = document.createElement("td"); td.textContent = v;
+      if (i === 1) td.className = "dir-" + ev.dir;
+      if (i === 3 && e.source === "debug@dashboard") td.className = "src-debug";
+      tr.append(td);
+    });
+    tr.onclick = () => { $("detail").textContent = JSON.stringify(ev, null, 2); };
+    body.append(tr);
+  }
+}
+function onEvent(ev) {
+  if (ev.dropped) { $("dropped").hidden = false; $("dropped").textContent = ev.dropped + " dropped"; }
+  if (ev.kind === "snapshot") {
+    for (const name of ev.components) comps.set(name, {...(comps.get(name) || {}), on: true});
+    renderComps(); return;
+  }
+  if (ev.kind === "component") {
+    comps.set(ev.component, {...(comps.get(ev.component) || {}), on: ev.status === "connected"});
+    renderComps(); return;
+  }
+  if (ev.kind === "envelope") {
+    total++; $("count").textContent = total + " events";
+    const name = compOf(ev);
+    if (name) {
+      const c = comps.get(name) || {on: ev.dir === "out"};
+      c.last = ev.at; c.n = (c.n || 0) + 1; comps.set(name, c);
+    }
+    events.push(ev); if (events.length > 2000) events.shift();
+    if (!paused) { renderComps(); renderRows(); pulse(name, ev.dir); }
+  }
+}
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/observe/ws");
+  ws.onopen = () => { $("conn").textContent = "接続中"; $("conn").className = "badge ok"; };
+  ws.onclose = () => { $("conn").textContent = "切断"; $("conn").className = "badge bad"; setTimeout(connect, 2000); };
+  ws.onmessage = (m) => onEvent(JSON.parse(m.data));
+}
+async function publish(type, payload, session) {
+  const res = await fetch("/debug/publish", {
+    method: "POST", headers: {"content-type": "application/json"},
+    body: JSON.stringify({type, payload, session_id: session}),
+  });
+  $("sendResult").textContent = res.ok ? "発行しました" : "失敗 " + res.status;
+}
+async function init() {
+  const info = await (await fetch("/api/info")).json();
+  if (info.debug) {
+    $("debugBadge").hidden = false; $("debugPanel").hidden = false; $("main").className = "";
+    for (const t of EVENT_TYPES) { const o = document.createElement("option"); o.value = o.textContent = t; $("pType").append(o); }
+    $("pSession").value = info.debug_session;
+    document.querySelectorAll("[data-q]").forEach((b) => b.onclick = () => {
+      $("pType").value = b.dataset.q; $("pPayload").value = JSON.stringify(QUICK[b.dataset.q], null, 2);
+      publish(b.dataset.q, QUICK[b.dataset.q], $("pSession").value);
+    });
+    $("send").onclick = () => {
+      let payload;
+      try { payload = JSON.parse($("pPayload").value || "{}"); } catch { $("sendResult").textContent = "JSONが不正です"; return; }
+      publish($("pType").value, payload, $("pSession").value);
+    };
+  }
+  $("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "再開" : "一時停止"; if (!paused) { renderComps(); renderRows(); } };
+  $("clear").onclick = () => { events.length = 0; renderRows(); $("detail").textContent = ""; };
+  $("fType").oninput = renderRows; $("fSession").oninput = renderRows;
+  renderComps(); connect();
+}
+init();
+</script>
+</body>
+</html>

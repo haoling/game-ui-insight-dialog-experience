@@ -4,6 +4,7 @@
 - GUIDE_HOST(既定 127.0.0.1。Dockerでは 0.0.0.0)
 - GUIDE_PORT(既定 8765)
 - GUIDE_RECORD_DIR(指定するとイベントをJSONLに記録する)
+- GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
 """
 
 from __future__ import annotations
@@ -25,7 +26,8 @@ def main() -> None:
     if record_dir:
         name = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + ".jsonl"
         recorder = JsonlRecorder(Path(record_dir) / name)
-    app = create_app(Hub(recorder=recorder))
+    debug = os.environ.get("GUIDE_DEBUG", "") in ("1", "true", "yes")
+    app = create_app(Hub(recorder=recorder), debug=debug)
     try:
         uvicorn.run(app, host=host, port=port)
     finally:
