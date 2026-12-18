@@ -18,6 +18,9 @@ class Reduced:
     """True ならターン制御に渡し、頭が自分から話すかを決める。"""
     summary: str = ""
     """ダッシュボードと頭に見せる一行の要約。"""
+    quiet: bool = False
+    """True なら状態ストアの更新だけして、最近の出来事と game_events には残さない。
+    数秒おきに届く状態(Modの player.state など)で、出来事の欄を埋めないため。"""
 
 
 class GameRules(Protocol):

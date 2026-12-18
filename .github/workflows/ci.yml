@@ -45,3 +45,21 @@ jobs:
           done
           docker logs nerve
           exit 1
+
+  mod-minecraft:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mods/minecraft-neoforge
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - run: ./gradlew build --console=plain
+      - uses: actions/upload-artifact@v7
+        with:
+          name: guide_sense-minecraft
+          path: mods/minecraft-neoforge/build/libs/*.jar
