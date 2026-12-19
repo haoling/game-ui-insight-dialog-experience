@@ -8,6 +8,7 @@ public final class Config {
     public static final ModConfigSpec.BooleanValue SEND_TO_HUB;
     public static final ModConfigSpec.ConfigValue<String> HUB_URL;
     public static final ModConfigSpec.ConfigValue<String> SESSION_ID;
+    public static final ModConfigSpec.ConfigValue<String> TOKEN;
     public static final ModConfigSpec.ConfigValue<String> HOST;
     public static final ModConfigSpec.IntValue STATE_INTERVAL_TICKS;
     public static final ModConfigSpec.ConfigValue<String> CHAT_PREFIX;
@@ -22,6 +23,8 @@ public final class Config {
         HUB_URL = b.comment("ハブのWebSocket。末尾はコンポーネント名(mod)")
                 .define("url", "ws://127.0.0.1:8765/ws/mod");
         SESSION_ID = b.comment("送り先のセッション").define("sessionId", "main");
+        TOKEN = b.comment("神経の合言葉(GUIDE_TOKEN)。神経に設定してあるときだけ同じものを書く")
+                .define("token", "");
         HOST = b.comment("封筒の source(mod@ホスト)に使う名前。空ならPCのホスト名")
                 .define("host", "");
         STATE_INTERVAL_TICKS = b.comment("プレイヤーの状態を送る最短間隔(tick、20tick=1秒)。変わったときだけ送る")
