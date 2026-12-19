@@ -26,9 +26,9 @@ public final class Config {
                 .define("host", "");
         STATE_INTERVAL_TICKS = b.comment("プレイヤーの状態を送る最短間隔(tick、20tick=1秒)。変わったときだけ送る")
                 .defineInRange("stateIntervalTicks", 100, 20, 20 * 60 * 10);
-        CHAT_PREFIX = b.comment("チャット欄でこの記号から始めた文は、サーバーに送らずGUIDEに話しかける(例 @鉄どこ?)。",
-                        "空にすると /guide <文> だけになる")
-                .define("chatPrefix", "@");
+        CHAT_PREFIX = b.comment("チャット欄でこの文字列から始めた文は、サーバーに送らずGUIDEに話しかける(例 \"g:\" なら g:鉄どこ?)。",
+                        "既定は空で、/guide <文> だけ。@ はメンションなどで他のプレイヤーへのチャットに使われるので避ける")
+                .define("chatPrefix", "");
         b.pop();
 
         b.comment("正解の記録: 画面読み取りの正解をJSONLに残す(ゲームフォルダの guide/truth/)").push("truth");

@@ -133,7 +133,7 @@ def test_leaving_the_world_clears_the_screen() -> None:
 
 
 async def test_talking_from_the_game_chat_gets_a_reply_in_the_game() -> None:
-    """チャット欄の「@…」を3つの封筒で送り、返事の tts.play がModにも届く。"""
+    """チャット欄の /guide を3つの封筒で送り、返事の tts.play がModにも届く。"""
     hub = Hub()
     head = FakeHead()
     mgr = SessionManager(hub, head, db=StateDB(":memory:"), clock=lambda: 100.0)

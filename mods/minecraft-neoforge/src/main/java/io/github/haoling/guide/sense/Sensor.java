@@ -59,7 +59,7 @@ final class Sensor {
     private Set<String> doneAdvancements;
     private String player;
     private boolean inWorld;
-    private String chatPrefix = "@";
+    private String chatPrefix = "";
     private Screen currentScreen;
     private long lastDeathTick = Long.MIN_VALUE / 2;
 
@@ -285,7 +285,7 @@ final class Sensor {
                         })));
     }
 
-    /** チャット欄で記号(既定 @)から始めた文は、サーバーに送らずGUIDEに話しかける。 */
+    /** チャット欄で chatPrefix(既定は空=使わない)から始めた文は、サーバーに送らずGUIDEに話しかける。 */
     @SubscribeEvent
     public void onChatSend(ClientChatEvent event) {
         String msg = event.getMessage();
