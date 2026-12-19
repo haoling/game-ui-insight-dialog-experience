@@ -43,6 +43,7 @@
 | `GUIDE_HEAD_STRUCTURED` | `1` | `1` で構造化出力(JSONスキーマ指定)を使う。対応していないモデルは `0` |
 | `GUIDE_SYSTEM_MODEL` | 未設定 | 指定すると、頭の出力が壊れていたときに同じ接続先のこのモデルで直す |
 | `GUIDE_HEAD_CACHE` | `auto` | プロンプトキャッシュの区切り(`cache_control`)。`auto` は Claude にだけ付ける(Gemini・OpenAI は付けなくても先頭が揃えば暗黙に効く)。`on` で必ず付ける、`off` で付けない |
+| `GUIDE_HEAD_REASONING` | 未設定 | 頭の考える量(`none` / `minimal` / `low` / `medium` / `high`)。OpenRouter の `reasoning.effort` として送る。未設定ならモデルの既定 |
 | `GUIDE_GAME_PROFILE_FILE` / `GUIDE_CHARACTER_FILE` / `GUIDE_ADVANCED_FILE` | 未設定 | プロンプトの層2〜4の文面を書いたファイル |
 
 OpenRouterで試す例:
@@ -146,6 +147,8 @@ uv run --extra screen guide-eye-screen   # ゲームPC(Windows)で。mss / numpy
 
 観察係の予算は1時間あたりのドル(`GUIDE_OBSERVER_BUDGET`、既定 1.0)で、APIが返す実際の費用(OpenRouter の `usage.cost`)で数えます。費用を返さないAPIでは1回 $0.002 と見積もります。予算が足りないあいだに届いたフレームは1枚だけ待たせ、より大事なもの(ウィンドウが変わった > 変化が大きい > 定期)が来たら入れ替えるので、小さい変化から間引かれます。使った額は `screen.observed` の `budget` に載ります。
 
+観察の頻度は low(ふだん)と high の2つで、low で始まります。low では観察係は前に見てから10秒あけ、頭が自分から呼ばれるのも60秒に1回までです。high は観察係が予算の許すかぎり細かく見て、頭は40秒に1回まで呼ばれます(戦闘中は頭が話さないので、20秒おきに呼んでも黙るだけになるため控えめにしています)。どちらにするかはゲームごとに書かず、頭が `set_observe_mode` ツールで決めます(ボス戦や時間制限のある戦いが始まったら high、終わったら low)。high は戻し忘れても10分(頭が `minutes` で最長30分まで決める)で low に戻ります。ウィンドウが変わった、「見て」と頼まれた、頭の `read_screen`、見張りの知らせは low でも待ちません。切り替えは `pace.changed` に残ります。
+
 観察係が画像から何を読むかは、神経もゲームも動かさずに画像ファイルで試せます:
 
 ```sh
@@ -180,6 +183,10 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 | `GUIDE_CAPTURE_DENY` | 未設定 | 撮らないウィンドウ(同上) |
 | `GUIDE_CAPTURE_UNKNOWN` | `deny` | 決められなかったウィンドウを撮るか(`allow` で撮る) |
 | `GUIDE_OBSERVER_HINTS` | `1` | 観察係にModやログの値を見せるか(`0` で見せない。観察係だけの精度を測るとき) |
+| `GUIDE_PACE` | `on` | 観察の頻度を切り替えるか(`off` でいつも high と同じ速さ。頭に `set_observe_mode` も出さない) |
+| `GUIDE_PACE_LOW_GAP` / `GUIDE_PACE_HIGH_GAP` | `10` / `0` | 観察係が前に見てから次に見るまであける秒数 |
+| `GUIDE_PACE_LOW_COOLDOWN` / `GUIDE_PACE_HIGH_COOLDOWN` | `60` / `40` | 頭が自分から呼ばれる間隔の下限(秒) |
+| `GUIDE_PACE_HIGH_MINUTES` | `10` | high が自動で low に戻るまでの既定の分(最長30) |
 | `GUIDE_GATHER_SEC` | `3` | ゲームのイベントが来てから何秒待ち、同じ頃のイベントとまとめて頭を呼ぶか(`0` ですぐ呼ぶ) |
 
 ## ダッシュボード

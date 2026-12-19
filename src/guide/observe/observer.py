@@ -69,6 +69,10 @@ OBSERVER_PROMPT = """\
   読めない・写っていないなら、そう答える。この画像だけを見て答え、前の観察の内容で埋めない
 - チャット欄の「[GUIDE] …」「[あなた → GUIDE] …」は、プレイヤーと相棒(このシステム)の会話。
   ゲームの出来事として扱わない
+- 「観察の頻度」が low のときは、相棒は省エネ中で、あなたも数秒〜十数秒おきにしか見ない。
+  notable は、場面の大きな切り替わり(戦闘やボス戦、イベントの始まりと終わり、結果や報酬の画面)と、
+  下の notable の例に当たる変化だけにする。戦闘の途中のダメージ数値やエフェクト、
+  進み具合の数字が少し変わっただけ、ふつうの移動やメニュー操作は notable にしない
 - 「見張り」があれば、プレイヤーが相棒に「こうなったら教えて」と頼んだ条件。今回の画像で
   その条件が満たされているものの id を watch_hits に入れる。画像ではっきり分かるときだけ入れ、
   分からない・満たしていないなら入れない。前回の画像だけに出ていたものは入れない
@@ -97,6 +101,8 @@ show_head_reason について: 相棒は画像を見ずにあなたの文だけ�
 
 _RANK = {"manual": 4, "new_window": 3, "change": 2, "keyframe": 1}
 """manual はプレイヤーが「見て」と頼んだフレーム。何より先に、予算の待ちもせずに見る。"""
+_URGENT = ("manual", "new_window")
+"""観察の頻度が low でも、間をあけずに見るフレーム。"""
 
 
 def _priority(env: Envelope) -> tuple[int, float]:
@@ -205,6 +211,13 @@ class Observer:
         self._watches: dict[str, list[dict[str, str]]] = {}
         """待っているフレームの id → 画面で確かめる見張り(id と条件)。"""
         self._closed = False
+        self.min_gap = 0.0
+        """前に見てから次に見るまで空ける秒数(観察の頻度。予算の待ちとは別)。"""
+        self.pace_note = ""
+        """観察係に添える観察の頻度(空なら添えない)。"""
+        self._last_at: float | None = None
+        self._resting = False
+        """観察の頻度の間をあけて待っているところ。急ぎのフレームが来たら待ちをやめる。"""
 
     def memory(self, app: str) -> AppMemory:
         m = self.apps.get(app)
@@ -264,7 +277,20 @@ class Observer:
             self.pending = env
         else:
             self.dropped += 1
+        if self._resting and self.pending is env and self._urgent(env) and self._task is not None:
+            # 頻度の間をあけて待っていたが、急ぎのフレームが来た。待ちをやめてすぐ見る
+            self._task.cancel()
+            self._task = None
         self._kick()
+
+    def _urgent(self, env: Envelope) -> bool:
+        return str(env.payload.get("reason")) in _URGENT or env.id in self._questions
+
+    def _rest(self) -> float:
+        """観察の頻度のために、あと何秒あけるか。"""
+        if self._last_at is None or self.min_gap <= 0:
+            return 0.0
+        return max(0.0, self._last_at + self.min_gap - time.monotonic())
 
     def _group(self, env: Envelope) -> str:
         return self._groups.get(env.id) or app_of(env.payload)
@@ -282,19 +308,29 @@ class Observer:
         self._task = asyncio.create_task(self._run(), name="observer")
 
     async def _run(self) -> None:
+        me = asyncio.current_task()
         try:
-            manual = self.pending is not None and self.pending.payload.get("reason") == "manual"
+            pending = self.pending
+            manual = pending is not None and pending.payload.get("reason") == "manual"
             wait = self.budget.wait()
             if manual and wait != float("inf"):
                 wait = 0.0  # 頼まれたら待たせない(予算0で観察を切っているときだけは見ない)
+            if pending is not None and not self._urgent(pending) and wait != float("inf"):
+                wait = max(wait, self._rest())
             if wait > 0:
-                await asyncio.sleep(min(wait, 3600.0))
+                self._resting = True
+                try:
+                    await asyncio.sleep(min(wait, 3600.0))
+                finally:
+                    self._resting = False
             env, self.pending = self.pending, None
             if env is not None:
+                self._last_at = time.monotonic()
                 await self._observe(env)
         finally:
-            self._task = None
-            self._kick()
+            if self._task is me:
+                self._task = None
+                self._kick()
 
     def messages(self, env: Envelope) -> list[dict[str, Any]]:
         """文字と画像を組にした chat messages(OpenAI互換の content parts)。"""
@@ -325,6 +361,8 @@ class Observer:
             f"送られた理由: {p.get('reason', '')}",
             f"前の観察での様子: {mem.activity or 'まだ無い(このアプリを初めて見る)'}",
         ]
+        if self.pace_note:
+            lines.append(self.pace_note)
         if mem.recent:
             lines.append("最近の変化(古い順):")
             lines += [f"- {s}" for s in mem.recent]

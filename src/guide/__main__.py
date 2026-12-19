@@ -10,6 +10,7 @@
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
 - 画面の観察係と「撮ってよいか」の設定は guide.observe.config.observe_from_env を参照
 - GUIDE_GATHER_SEC(ゲームのイベントをまとめて待つ秒数。既定 3。0 ですぐ頭を呼ぶ)
+- 観察の頻度(低/高)の設定は guide.pace を参照。GUIDE_PACE=off で切り替えない(いつも高と同じ速さ)
 - GUIDE_OBSERVER_HINTS(観察係にModやログの値を見せるか。既定 1。観察係だけの精度を測るときは 0)
 - GUIDE_CHARACTER_FILE / GUIDE_GAME_PROFILE_FILE / GUIDE_ADVANCED_FILE(プロンプトの層2〜4)
 """
@@ -31,6 +32,7 @@ from guide.head import PromptLayers, head_from_env
 from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
 from guide.observe.config import observe_from_env
+from guide.pace import PaceConfig
 from guide.session import SessionManager
 from guide.statedb import StateDB
 from guide.turn import TurnConfig
@@ -78,6 +80,16 @@ def turn_from_env() -> TurnConfig:
     最初のゲームのイベントから何秒待って、同じ頃に来たイベントとまとめて頭を呼ぶか。
     """
     return TurnConfig(gather_sec=float(os.environ.get("GUIDE_GATHER_SEC") or DEFAULT_GATHER_SEC))
+
+
+def pace_from_env() -> PaceConfig | None:
+    """観察の頻度。既定は低で始まり、頭が set_observe_mode で高に切り替える。
+
+    GUIDE_PACE=off で使わない。
+    """
+    if (os.environ.get("GUIDE_PACE") or "on").lower() in ("0", "off", "false", "no"):
+        return None
+    return PaceConfig.from_env()
 
 
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
@@ -144,6 +156,7 @@ def main() -> None:
         observer_model=observer_model,
         budget=budget,
         turn=turn_from_env(),
+        pace=pace_from_env(),
         observer_hints=os.environ.get("GUIDE_OBSERVER_HINTS", "1").lower()
         not in ("0", "false", "no", "off"),
     )
