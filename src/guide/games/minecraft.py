@@ -5,7 +5,9 @@
 
 ログから分かるのは、ログインしたユーザー名・バージョン・ワールド名・接続先サーバー・
 チャット・参加/退出・死亡・進捗(実績)まで。座標や体力、インベントリ、Mekanismの機械の
-状態はログに出ないので、必要になったら自作Modで同じ game.log の形に流す。
+状態はログに出ないので、クライアントMod(mods/minecraft-neoforge)が同じ game.log の形で送る。
+Modだけが送る kind(mod.hello / player.state / screen.open / screen.close)も
+ここで状態ストアに当てる。
 
 チャット欄の文はゲームの言語設定で変わる。英語と日本語の形だけ見分ける。それ以外の言語や
 見分けられない文は kind=system として本文だけ渡す(頭は本文を読めるので、それで足りる)。
@@ -175,6 +177,7 @@ class MinecraftRules:
         facts: dict[str, Any] = {}
         progress: dict[str, Any] = {}
         notable = kind in NOTABLE
+        quiet = False
         match kind:
             case "session.user":
                 facts["player"] = data.get("player")
@@ -193,6 +196,8 @@ class MinecraftRules:
                     facts["in_world"] = True
             case "world.stop":
                 facts["in_world"] = False
+                # ワールドを出るときの読み込み画面が残らないように(Modの screen.open)
+                facts["screen"] = None
             case "player.left":
                 if data.get("player") == me:
                     facts["in_world"] = False
@@ -213,6 +218,21 @@ class MinecraftRules:
                     else:
                         done.append(title)
                         progress["advancements"] = done[-ADVANCEMENT_KEEP:]
+            # ---- ここから下はクライアントMod(mods/minecraft-neoforge)だけが送る kind ----
+            case "mod.hello":
+                facts["version"] = data.get("version")
+            case "player.state":
+                quiet = True
+                facts.update(_player_facts(data))
+            case "screen.open":
+                quiet = True
+                facts["screen"] = _screen_name(data)
+            case "screen.close":
+                quiet = True
+                facts["screen"] = None
+            case "advancement.chat" | "overlay":
+                # 正解の記録にだけ書く kind。ハブに来ても二重に数えない
+                quiet = True
             case _:
                 pass
         update: dict[str, Any] = {}
@@ -220,4 +240,38 @@ class MinecraftRules:
             update["facts"] = facts
         if progress:
             update["progress"] = progress
-        return Reduced(update=update, notable=notable, summary=text)
+        return Reduced(update=update, notable=notable and not quiet, summary=text, quiet=quiet)
+
+
+_PLAYER_FACT_KEYS = (
+    "dimension",
+    "biome",
+    "health",
+    "max_health",
+    "food",
+    "xp_level",
+    "gamemode",
+    "held",
+    "looking_at",
+)
+
+
+def _player_facts(data: dict[str, Any]) -> dict[str, Any]:
+    """Modの player.state のうち、頭に見せる分だけを facts にする(持ち物の一覧などは入れない)。"""
+    facts: dict[str, Any] = {k: data.get(k) for k in _PLAYER_FACT_KEYS}
+    pos = data.get("pos")
+    if isinstance(pos, dict):
+        p = cast(dict[str, Any], pos)
+        facts["pos"] = [p.get("x"), p.get("y"), p.get("z")]
+    return facts
+
+
+def _screen_name(data: dict[str, Any]) -> str | None:
+    """開いた画面の名前。コンテナならメニューのID(mekanism:... など)、それ以外はクラス名の末尾。"""
+    menu = data.get("menu")
+    if isinstance(menu, str):
+        return menu
+    cls = str(data.get("class") or "")
+    if not cls or cls == "none":
+        return None
+    return cls.rsplit(".", 1)[-1]

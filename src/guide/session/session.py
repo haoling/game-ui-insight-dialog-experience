@@ -186,6 +186,13 @@ class Session:
         rules = rules_for(env.game or self.store.game)
         reduced = rules.reduce(self.store, env.payload)
         kind = str(env.payload.get("kind", "log"))
+        if reduced.quiet:
+            changed = self.store.apply(reduced.update) if reduced.update else {}
+            if changed:
+                self._dirty = True
+                await self._send_mouth(env, "state.changed", changed)
+                self._emit_turn(self.state.phase, env, [])
+            return False
         db = self.db
         if db is not None and not db.add_event(env, kind, reduced.notable, reduced.summary):
             return False  # 記録済み(再送)なら二度当てない

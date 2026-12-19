@@ -83,6 +83,10 @@ uv run guide-eye-minecraft --log "C:\Users\you\curseforge\minecraft\Instances\<�
 
 `GUIDE_DEBUG=1` で起動したときは、PTT押下や再生完了などのイベントを画面から発行できます。ダッシュボード自体が「デバッガ」というコンポーネントとしてハブにつながり、発行したイベントの source は `debugger@dashboard` になり、既定ではデバッグ用セッション(`debug`)に送られるので、プレイ中のセッションの状態は壊しません。
 
+## Minecraft の読み取りMod
+
+`mods/minecraft-neoforge` は、Minecraft(NeoForge)のクライアント専用Modです。死亡・進捗・チャット・開いている画面・プレイヤーの状態を、ログと同じ `game.log` の形でハブへ送ります(感覚器)。評価のときは、同じ内容を画面読み取りの正解としてJSONLに残せます。正解の記録は `guide.truth.Truth` で読み、フレームの時刻から「そのとき画面に何が出ていたか」を引けます。詳しくは [mods/minecraft-neoforge/README.md](mods/minecraft-neoforge/README.md) を見てください。
+
 ## 開発
 
 ```sh
@@ -105,6 +109,8 @@ uv run pyright         # 型チェック
 | `src/guide/statedb.py` | 状態ストアの保存先(SQLite) |
 | `src/guide/games` | ゲームごとの知識(ログの読み方と、状態ストアへの当て方) |
 | `src/guide/eye` | 目。今は Minecraft のログを追いかけて送るもの(`guide-eye-minecraft`) |
+| `src/guide/truth.py` | Modが書いた正解の記録を読み、フレームの時刻で状態・画面・出来事を引く |
+| `mods/minecraft-neoforge` | Minecraft のクライアント専用Mod(Java、Gradle) |
 | `src/guide/replay.py` | 記録したJSONLを偽物の頭で流し直す(録画と再生) |
 
 ### テストの方針

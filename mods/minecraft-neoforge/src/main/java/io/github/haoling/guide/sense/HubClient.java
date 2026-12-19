@@ -1,0 +1,114 @@
+package io.github.haoling.guide.sense;
+
+import org.slf4j.Logger;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
+import java.time.Duration;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * ハブへのWebSocket。送るだけで、ハブから届くものは読み捨てる(エラー通知だけログに出す)。
+ *
+ * <p>ゲームのスレッドを止めないよう、送信は専用スレッドで行う。つながらない間は古いものから捨てる
+ * (感覚器は「今」が分かればよく、溜め込んでもしかたがない)。切れたら間隔を伸ばしながらつなぎ直す。
+ */
+public final class HubClient implements AutoCloseable {
+    private static final int QUEUE_LIMIT = 512;
+
+    private final URI uri;
+    private final Logger log;
+    private final BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+    private final Thread thread;
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    private volatile boolean running = true;
+    private volatile WebSocket socket;
+
+    public HubClient(URI uri, Logger log) {
+        this.uri = uri;
+        this.log = log;
+        this.thread = new Thread(this::run, "guide-sense-hub");
+        this.thread.setDaemon(true);
+        this.thread.start();
+    }
+
+    public void send(String json) {
+        while (queue.size() >= QUEUE_LIMIT) {
+            queue.poll();
+        }
+        queue.offer(json);
+    }
+
+    public boolean connected() {
+        WebSocket ws = socket;
+        return ws != null && !ws.isOutputClosed();
+    }
+
+    private void run() {
+        long backoffMs = 1000;
+        while (running) {
+            try {
+                WebSocket ws = http.newWebSocketBuilder().buildAsync(uri, new Listener()).get(10, TimeUnit.SECONDS);
+                socket = ws;
+                log.info("[guide_sense] connected to hub {}", uri);
+                backoffMs = 1000;
+                while (running && !ws.isOutputClosed()) {
+                    String msg = queue.poll(1, TimeUnit.SECONDS);
+                    if (msg != null) {
+                        ws.sendText(msg, true).get(10, TimeUnit.SECONDS);
+                    }
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception e) {
+                if (running) {
+                    log.debug("[guide_sense] hub unavailable ({}), retry in {} ms", e.toString(), backoffMs);
+                }
+            }
+            socket = null;
+            if (!running) {
+                return;
+            }
+            try {
+                Thread.sleep(backoffMs);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            backoffMs = Math.min(backoffMs * 2, 30_000);
+        }
+    }
+
+    @Override
+    public void close() {
+        running = false;
+        WebSocket ws = socket;
+        if (ws != null) {
+            ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye");
+        }
+        thread.interrupt();
+    }
+
+    private final class Listener implements WebSocket.Listener {
+        private final StringBuilder buf = new StringBuilder();
+
+        @Override
+        public CompletionStage<?> onText(WebSocket ws, CharSequence data, boolean last) {
+            buf.append(data);
+            if (last) {
+                String text = buf.toString();
+                buf.setLength(0);
+                if (text.startsWith("{\"error\"")) {
+                    log.warn("[guide_sense] hub rejected an envelope: {}", text);
+                }
+            }
+            ws.request(1);
+            return null;
+        }
+    }
+}
