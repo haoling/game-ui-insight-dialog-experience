@@ -66,7 +66,7 @@ def tools_text(tools: Sequence[ToolSpec]) -> str:
         return ""
     lines = [
         "# 使えるツール(プラグイン)",
-        '使うときは tool_calls に {"name": "ツール名", "arguments": {...}} を入れる。'
+        '使うときは tool_calls に {"name": "ツール名", "arguments": "引数のJSON文字列"} を入れる。'
         "結果は待たずに会話を続け、あとのターンの「届いた結果」で受け取る。"
         "同じツールを結果が届く前にくり返し呼ばない。",
     ]
