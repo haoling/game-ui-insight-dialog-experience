@@ -32,7 +32,7 @@ Minecraft 1.21.1 / NeoForge 21.1。別の版で使うときは `gradle.propertie
 | `hub.sessionId` | `main` | 送り先のセッション |
 | `hub.host` | 空(PCのホスト名) | 封筒の `source`(`mod@ホスト`) |
 | `hub.chatPrefix` | `]` | この文字列から始めたチャットは、サーバーに送らずGUIDEに話しかける(空なら `/guide` だけ) |
-| `hub.stateIntervalTicks` | `100`(5秒) | プレイヤーの状態を送る最短間隔。変わったときだけ送る |
+| `hub.stateIntervalTicks` | `20`(1秒) | プレイヤーの状態を送る最短間隔。変わったときだけ送る(頭の見張りが値の通り過ぎに気づけるよう短め) |
 | `truth.enabled` | `false` | 正解を記録する |
 | `truth.intervalTicks` | `5`(0.25秒) | 詳しい状態を書く間隔。出来事はその場で書く |
 

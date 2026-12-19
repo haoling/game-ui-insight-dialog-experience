@@ -66,7 +66,7 @@ def tools_text(tools: Sequence[ToolSpec]) -> str:
         return ""
     lines = [
         "# 使えるツール(プラグイン)",
-        '使うときは tool_calls に {"name": "ツール名", "arguments": {...}} を入れる。'
+        '使うときは tool_calls に {"name": "ツール名", "arguments": "引数のJSON文字列"} を入れる。'
         "結果は待たずに会話を続け、あとのターンの「届いた結果」で受け取る。"
         "同じツールを結果が届く前にくり返し呼ばない。",
     ]
@@ -174,6 +174,12 @@ def current_text(store: StateStore, cmd: InvokeHead) -> str:
     sen = cast(dict[str, Any], sensed) if isinstance(sensed, dict) else {}
     if obs or sen:
         lines += _game_lines(obs, sen, facts.get("foreground_game"), now)
+    if store.watches.items:
+        lines.append("")
+        lines.append("# 見張り中(プレイヤーに頼まれた条件。満たされたらあなたが呼ばれる)")
+        for w in store.watches.items:
+            again = "毎回知らせる" if w.repeat else "一度知らせたら消える"
+            lines.append(f"- {w.id}: {w.text} / 条件: {w.condition} / {again}")
     lines.append("")
     lines.append("# 今回のきっかけ")
     match cmd.trigger:
@@ -194,18 +200,29 @@ def current_text(store: StateStore, cmd: InvokeHead) -> str:
                     "プレイヤーが「今の画面を見て」と頼んだ(requested)。話しかけられたのと同じなので、"
                     "観察係が見た様子をもとに必ず答える(speak を true にする)。"
                 )
+            elif any(ev.data.get("promised") for ev in cmd.events):
+                lines.append(_PROMISED)
             else:
                 lines.append("自分から話すかどうかを決める。話さないなら speak を false にする。")
     if cmd.trigger != "event" and cmd.events:
         lines.append("")
         lines.append("# 同じ頃に届いたゲームのイベント")
         lines += [f"- {ev.kind} {_dump(ev.data)}" for ev in cmd.events]
+        if any(ev.data.get("promised") for ev in cmd.events):
+            lines.append(_PROMISED)
     if cmd.results:
         lines.append("")
         lines.append("# 届いた結果")
         for r in cmd.results:
             lines.append(f"- {r.correlation_id}: {_dump(r.data)}")
     return "\n".join(lines)
+
+
+_PROMISED = (
+    "プレイヤーに頼まれていた見張り(kind=watch、promised)の条件が満たされた。"
+    "頼まれたこと(asked)を踏まえて、条件が満たされたことを必ずプレイヤーに伝える"
+    "(speak を true にする)。"
+)
 
 
 def situation_text(store: StateStore, cmd: InvokeHead) -> str:

@@ -82,3 +82,36 @@ async def test_tool_calls_are_parsed() -> None:
     assert p.output is not None
     assert p.output.tool_calls[0].name == "read_screen"
     assert p.output.tool_calls[0].arguments == {"tile": 3}
+
+
+async def test_arguments_and_state_update_may_be_json_strings() -> None:
+    """Gemini は中身を決めていない object に必ず {} を返すので、JSONの文字列で書かせる。"""
+    import json as _json
+
+    from guide.head.output import HEAD_OUTPUT_SCHEMA, parse_head_output
+
+    raw = _json.dumps(
+        {
+            "speak": True,
+            "message": "わかった",
+            "tool_calls": [
+                {
+                    "name": "watch",
+                    "arguments": '{"text": "y20で教えて", "when": '
+                    '[{"path": "pos.1", "op": "<=", "value": 20}]}',
+                },
+                {"name": "read_screen", "arguments": ""},
+            ],
+            "state_update": '{"goal": "y20まで降りる"}',
+        }
+    )
+    parsed = await parse_head_output(raw)
+    assert parsed.stage == 0 and parsed.output is not None
+    calls = parsed.output.tool_calls
+    assert calls[0].arguments["when"][0]["value"] == 20
+    assert calls[1].arguments == {}
+    assert parsed.output.state_update == {"goal": "y20まで降りる"}
+    dumped = parsed.output.model_dump(mode="json")
+    assert dumped["tool_calls"][0]["arguments"]["text"] == "y20で教えて"
+    items = HEAD_OUTPUT_SCHEMA["properties"]["tool_calls"]["items"]
+    assert items["properties"]["arguments"]["type"] == "string"

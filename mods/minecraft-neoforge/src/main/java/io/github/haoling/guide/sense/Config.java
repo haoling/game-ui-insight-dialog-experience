@@ -25,7 +25,7 @@ public final class Config {
         HOST = b.comment("封筒の source(mod@ホスト)に使う名前。空ならPCのホスト名")
                 .define("host", "");
         STATE_INTERVAL_TICKS = b.comment("プレイヤーの状態を送る最短間隔(tick、20tick=1秒)。変わったときだけ送る")
-                .defineInRange("stateIntervalTicks", 100, 20, 20 * 60 * 10);
+                .defineInRange("stateIntervalTicks", 20, 20, 20 * 60 * 10);
         CHAT_PREFIX = b.comment("チャット欄でこの文字列から始めた文は、サーバーに送らずGUIDEに話しかける(例 ]鉄どこ?)。",
                         "] のときは、日本語入力中に打った ］ や 」 でもよい。空にすると /guide <文> だけになる。",
                         "@ はメンションなどで他のプレイヤーへのチャットに使われるので避ける")

@@ -14,10 +14,30 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import json_repair
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+
+def _json_object(v: Any) -> Any:
+    """JSONの文字列で書かれたオブジェクトを dict にする。空文字や null は空の dict。
+
+    構造化出力のスキーマで中身を決めていない object を渡すと、Gemini は必ず {} を返す
+    (実機で watch / read_screen の引数がいつも空だった)。そこで引数と state_update は
+    JSONの文字列で書かせ、ここで読む。オブジェクトのまま書くモデルもそのまま通す。
+    """
+    if v is None:
+        return {}
+    if isinstance(v, str):
+        if not v.strip():
+            return {}
+        try:
+            parsed: Any = json_repair.loads(v)  # pyright: ignore[reportUnknownMemberType]
+        except Exception:
+            return v  # dict ではないので検証で落ちる
+        return cast(dict[str, Any], parsed) if isinstance(parsed, dict) else v
+    return v
 
 
 class ToolCall(BaseModel):
@@ -25,6 +45,8 @@ class ToolCall(BaseModel):
 
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict[str, Any])
+
+    _parse_arguments = field_validator("arguments", mode="before")(_json_object)
 
 
 class HeadOutput(BaseModel):
@@ -36,6 +58,8 @@ class HeadOutput(BaseModel):
     message: str = ""
     tool_calls: list[ToolCall] = Field(default_factory=list[ToolCall])
     state_update: dict[str, Any] = Field(default_factory=dict[str, Any])
+
+    _parse_state_update = field_validator("state_update", mode="before")(_json_object)
 
 
 HEAD_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -49,12 +73,20 @@ HEAD_OUTPUT_SCHEMA: dict[str, Any] = {
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
-                    "arguments": {"type": "object"},
+                    "arguments": {
+                        "type": "string",
+                        "description": "ツールの引数をJSONオブジェクトにした文字列",
+                    },
                 },
                 "required": ["name", "arguments"],
             },
         },
-        "state_update": {"type": "object"},
+        "state_update": {
+            "type": "string",
+            "description": (
+                "goal / facts / progress の変更をJSONオブジェクトにした文字列。無ければ {}"
+            ),
+        },
     },
     "required": ["speak", "message", "tool_calls", "state_update"],
     "additionalProperties": False,

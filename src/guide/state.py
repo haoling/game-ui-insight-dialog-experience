@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
+from guide.watch import Watches
+
 Role = Literal["player", "companion"]
 
 
@@ -40,6 +42,8 @@ class StateStore:
     events: list[GameEventNote] = field(default_factory=list[GameEventNote])
     events_limit: int = 24
     events_keep: int = 12
+    watches: Watches = field(default_factory=Watches)
+    """プレイヤーに頼まれた見張り(guide.watch)。"""
 
     # 上限を超えたら keep 件までまとめて捨てる。1件ずつずらすと頭のプロンプトの先頭が毎回変わり、
     # プロンプトキャッシュに乗らないため(guide.head.prompt.history_text)。
@@ -90,6 +94,7 @@ class StateStore:
                 {"ts": n.ts, "kind": n.kind, "text": n.text, "notable": n.notable}
                 for n in self.events
             ],
+            "watches": self.watches.to_json(),
         }
 
     @classmethod
@@ -99,6 +104,7 @@ class StateStore:
             goal=data.get("goal"),
             facts=dict(data.get("facts") or {}),
             progress=dict(data.get("progress") or {}),
+            watches=Watches.from_json(data.get("watches")),
         )
         recent = cast(list[dict[str, Any]], data.get("recent") or [])
         for r in recent:
