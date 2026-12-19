@@ -263,3 +263,21 @@ async def test_email_in_title_is_hidden_from_the_model_and_memory(tmp_path) -> N
     sent = model.calls[0]["messages"][-1]["content"]
     assert "someone@example.com" not in sent and "<メール>" in sent
     assert "example.com" not in window_key(w)
+
+
+async def test_observer_gives_up_on_a_call_that_never_ends() -> None:
+    got: list[Envelope] = []
+
+    async def publish(e):
+        got.append(e)
+
+    model = FakeAsker()
+
+    async def hang(*a, **k):
+        await asyncio.Event().wait()
+
+    model.ask = hang  # pyright: ignore[reportAttributeAccessIssue]
+    obs = Observer(model, Budget(), publish, timeout=0.05)
+    obs.offer(frame("new_window"))
+    await obs.wait_idle()
+    assert got[0].payload["ok"] is False and "Timeout" in got[0].payload["error"]

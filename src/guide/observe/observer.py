@@ -109,8 +109,12 @@ class Observer:
         publish: Callable[[Envelope], Awaitable[Any]],
         *,
         history: int = 5,
+        timeout: float = 45.0,
     ) -> None:
         self.model = model
+        self.timeout = timeout
+        """1回の呼び出しの上限(秒)。OpenRouter は待つあいだ空白を送り続けることがあり、
+        HTTPの読み取りタイムアウトでは切れないので、呼び出し全体に上限をかける。"""
         self.budget = budget
         self._publish = publish
         self.pending: Envelope | None = None
@@ -192,12 +196,17 @@ class Observer:
             "model": self.model.model,
         }
         try:
-            c = await self.model.ask(self.messages(env), images, OBSERVATION_SCHEMA, "observation")
+            log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
+            c = await asyncio.wait_for(
+                self.model.ask(self.messages(env), images, OBSERVATION_SCHEMA, "observation"),
+                self.timeout,
+            )
             cost = _cost(c.usage)
             out["cost"] = self.budget.spend(cost)
             out["cost_known"] = cost is not None
             obs = parse_observation(c.text)
             out |= {"ok": True, **obs}
+            log.info("observer: %s / %s", obs["activity"], obs["summary"])
             self.activity = obs["activity"] or self.activity
             if obs["summary"]:
                 self.recent.append(obs["summary"])

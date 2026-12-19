@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +49,9 @@ class QuickExitServer(uvicorn.Server):
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1)
 
 
+log = logging.getLogger("guide")
+
+
 def _read(name: str, default: str = "") -> str:
     path = os.environ.get(name)
     return Path(path).read_text(encoding="utf-8") if path else default
@@ -63,6 +67,7 @@ def layers_from_env() -> PromptLayers:
 
 def main() -> None:
     load_dotenv()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     host = os.environ.get("GUIDE_HOST", "127.0.0.1")
     port = int(os.environ.get("GUIDE_PORT", "8765"))
     record_dir = os.environ.get("GUIDE_RECORD_DIR")
@@ -75,6 +80,10 @@ def main() -> None:
     db = StateDB(os.environ.get("GUIDE_DB") or "guide.db")
     head, system_repair = head_from_env()
     policy, observer_model, budget = observe_from_env(db=db)
+    if observer_model is None:
+        log.warning("観察係なし(GUIDE_OBSERVER_MODEL が空): 画面の目のフレームは見ずに捨てます")
+    else:
+        log.info("観察係: %s、予算 $%.2f/時", observer_model.model, budget.per_hour)
     sessions = SessionManager(
         hub,
         head,
