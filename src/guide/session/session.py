@@ -12,7 +12,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from guide.games import rules_for
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
@@ -24,6 +24,7 @@ from guide.observe import (
     CapturePolicy,
     Decision,
     Observer,
+    app_of,
     frame_window_key,
     is_news,
     window_key,
@@ -318,6 +319,7 @@ class Session:
         # (ダッシュボードで文字を打つと手前が変わるが、ゲームで起きていたことは変わらない)
         facts: dict[str, Any] = {
             "foreground": f"{w['title']} ({w['process']})" if w["allow"] else "撮らない画面",
+            "foreground_app": w["process"].lower() if w["allow"] else None,
         }
         changed = self.store.apply({"facts": facts})
         if changed:
@@ -370,19 +372,25 @@ class Session:
         db = self.db
         if db is not None and not db.add_event(env, "screen", notable, summary):
             return False  # 再送
+        app = app_of(p)
+        game = str(p.get("game") or "") or app
         if notable or is_news(summary):
             self.store.note_event(
-                GameEventNote(ts=env.ts.isoformat(), kind="screen", text=summary, notable=notable)
+                GameEventNote(
+                    ts=env.ts.isoformat(), kind=f"screen:{game}", text=summary, notable=notable
+                )
             )
         self._dirty = True
-        facts: dict[str, Any] = {
+        # ゲーム(アプリ)ごとに最後に見た様子を覚える。2つ3つのゲームを行き来しても混ざらない
+        observed = dict(cast(dict[str, Any], self.store.facts.get("observed") or {}))
+        observed[app] = {
+            "game": p.get("game"),
             "activity": p.get("activity") or None,
-            "game_on_screen": p.get("game"),
             "playing": bool(p.get("playing")),
             "seen_at": env.ts.isoformat(),
-            "seen_details": p.get("details") or {},
+            "seen": p.get("details") or {},
         }
-        changed = self.store.apply({"facts": facts})
+        changed = self.store.apply({"facts": {"observed": observed}})
         if changed:
             await self._send_mouth(env, "state.changed", changed)
         if not notable:

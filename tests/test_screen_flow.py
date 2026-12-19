@@ -63,14 +63,14 @@ async def test_game_window_is_allowed_observed_and_spoken_about() -> None:
     assert [e.payload["allow"] for e in to_eye] == [True]
     await tick()  # 撮って送る → 観察係が見る
     s = mgr.sessions["main"]
-    assert s.store.facts["activity"] == "Minecraftをプレイ中"
-    assert s.store.facts["playing"] is True
+    assert s.store.facts["observed"]["javaw.exe"]["activity"] == "Minecraftをプレイ中"
+    assert s.store.facts["observed"]["javaw.exe"]["playing"] is True
     assert s.store.facts["foreground"] == f"{GAME.title} (javaw.exe)"
     assert head.calls == []  # 注目すべき変化ではないので頭は呼ばない
     grab.image = blank(200)
     t[0] = 5.0
     await tick()
-    assert s.store.facts["activity"] == "ネザーで探索中"
+    assert s.store.facts["observed"]["javaw.exe"]["activity"] == "ネザーで探索中"
     assert len(head.calls) == 1  # 死亡で頭が自分から話すか決める
     prompt = head.calls[0][-1]["content"]
     assert "死亡画面が出た" in prompt
@@ -133,7 +133,7 @@ async def test_observation_for_an_old_window_is_ignored() -> None:
     s.window = dict(s.window or {}, key="something-else")
     await tick()  # フレームは捨てられる
     assert vlm.calls == []
-    assert s.store.facts.get("activity") is None
+    assert s.store.facts.get("observed") is None
 
 
 async def test_switching_to_a_private_window_keeps_what_was_seen_in_the_game() -> None:
@@ -145,9 +145,40 @@ async def test_switching_to_a_private_window_keeps_what_was_seen_in_the_game() -
     await tick()  # 手前がチャットに(ダッシュボードで文字を打ったときも同じ)
     s = mgr.sessions["main"]
     assert s.store.facts["foreground"] == "撮らない画面"
-    assert s.store.facts["activity"] == "ネザーで探索中"  # ゲームの様子は残す
+    assert (
+        s.store.facts["observed"]["javaw.exe"]["activity"] == "ネザーで探索中"
+    )  # ゲームの様子は残す
     from guide.head.prompt import situation_text
     from guide.turn import InvokeHead
 
     text = situation_text(s.store, InvokeHead(1, "utterance", "なんか拾った", ()))
-    assert "観察係が最後に画面を見たとき" in text and "seeds" in text
+    assert "観察係が最後に見た様子" in text and "seeds" in text
+
+
+async def test_two_games_are_remembered_separately() -> None:
+    from guide.eye.screen.capture import ForegroundWindow
+    from guide.head.prompt import situation_text
+    from guide.turn import InvokeHead
+
+    other = ForegroundWindow(5, "Endfield", "Endfield.exe", 0, 0, 320, 180)
+    answers = [
+        observation(activity="ネザーで探索中", summary="ネザーに入った"),
+        observation(game="Arknights: Endfield", activity="工場を組んでいる", summary="工場画面"),
+        observation(activity="ネザーで探索中", summary="ガストが出た"),
+    ]
+    policy = CapturePolicy(allow=["javaw.exe", "endfield.exe"])
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(answers=answers, policy=policy)
+    for windows in ([GAME], [other], [GAME]):
+        eye.watcher = ScriptedWatcher(windows)
+        await tick()
+        await tick()
+    s = mgr.sessions["main"]
+    observed = s.store.facts["observed"]
+    assert observed["javaw.exe"]["activity"] == "ネザーで探索中"
+    assert observed["endfield.exe"]["activity"] == "工場を組んでいる"
+    # Minecraft に戻ったら、前に見た Minecraft の画像と見比べる(Endfield のではない)
+    third = vlm.calls[2]
+    assert "ネザーで探索中" in third["messages"][-1]["content"]
+    assert "工場" not in third["messages"][-1]["content"]
+    text = situation_text(s.store, InvokeHead(1, "utterance", "x", ()))
+    assert text.index("## Minecraft(いま手前)") < text.index("## Arknights: Endfield")

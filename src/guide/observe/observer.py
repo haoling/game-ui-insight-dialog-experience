@@ -13,6 +13,7 @@ import logging
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any, cast
 
 import json_repair
@@ -108,10 +109,30 @@ def _cost(usage: dict[str, Any]) -> float | None:
     return float(c) if isinstance(c, int | float) else None
 
 
+def app_of(payload: dict[str, Any]) -> str:
+    """フレームがどのアプリのものか(プロセス名、小文字)。ゲームごとに覚えておく単位。"""
+    w = payload.get("window")
+    if not isinstance(w, dict):
+        return ""
+    return str(cast(dict[str, Any], w).get("process") or "").lower()
+
+
+@dataclass
+class AppMemory:
+    """1つのアプリ(ゲーム)について観察係が覚えていること。別のゲームに切り替えて戻っても続きから見る。"""
+
+    activity: str | None = None
+    recent: deque[str] = field(default_factory=lambda: deque[str](maxlen=5))
+    previous: str | None = None
+    """前に見たこのアプリの画像(data URI)。今回と見比べさせる。"""
+
+
 class Observer:
     """1セッションに1人。フレームを受け取り(offer)、予算の範囲で VLM に見せる。
 
     結果は screen.observed の封筒にしてハブに publish する(JSONLに残り、セッションの受信箱に戻る)。
+    覚えていること(前の画像、様子、最近の変化)はアプリごとに分けて持つ。2つ3つのゲームを
+    行き来しても、戻ったときに続きから見比べられる。
     """
 
     def __init__(
@@ -129,24 +150,39 @@ class Observer:
         HTTPの読み取りタイムアウトでは切れないので、呼び出し全体に上限をかける。"""
         self.budget = budget
         self._publish = publish
+        self.history = history
         self.pending: Envelope | None = None
-        self.recent: deque[str] = deque(maxlen=history)
-        self.activity: str | None = None
+        self.apps: dict[str, AppMemory] = {}
         self.dropped = 0
         self._task: asyncio.Task[None] | None = None
         self._window: str | None = None
-        self.previous: str | None = None
-        """前に見た同じウィンドウの画像(data URI)。今回と見比べさせる。"""
+        self._app = ""
         self._closed = False
+
+    def memory(self, app: str) -> AppMemory:
+        m = self.apps.get(app)
+        if m is None:
+            m = self.apps[app] = AppMemory(recent=deque(maxlen=self.history))
+        return m
+
+    @property
+    def activity(self) -> str | None:
+        return self.memory(self._app).activity
+
+    @property
+    def recent(self) -> deque[str]:
+        return self.memory(self._app).recent
+
+    @property
+    def previous(self) -> str | None:
+        return self.memory(self._app).previous
 
     def offer(self, env: Envelope) -> None:
         key = frame_window_key(env.payload)
         if key != self._window:
-            # 別のウィンドウに変わった。前のウィンドウの待ちは捨て、様子は判定し直す
+            # 別のウィンドウに変わった。前のウィンドウの待ちは捨てる(アプリの記憶は残す)
             self._window = key
-            self.activity = None
-            self.recent.clear()
-            self.previous = None
+            self._app = app_of(env.payload)
             if self.pending is not None:
                 self.dropped += 1
             self.pending = env
@@ -159,12 +195,9 @@ class Observer:
         self._kick()
 
     def forget_window(self) -> None:
-        """撮ってはいけないウィンドウに変わった。待っているフレームは見ずに捨てる。"""
+        """手前のウィンドウが変わった。待っているフレームは見ずに捨てる(アプリの記憶は残す)。"""
         self._window = None
         self.pending = None
-        self.activity = None
-        self.recent.clear()
-        self.previous = None
 
     def _kick(self) -> None:
         if self._closed or self.pending is None:
@@ -189,7 +222,8 @@ class Observer:
         """文字と画像を組にした chat messages(OpenAI互換の content parts)。"""
         p = env.payload
         parts: list[dict[str, Any]] = [{"type": "text", "text": self.text(env)}]
-        shown = [("前回", self.previous), ("今回", str(p["image"]))]
+        mem = self.memory(app_of(p))
+        shown = [("前回", mem.previous), ("今回", str(p["image"]))]
         if p.get("crop"):
             shown.append(("変わった部分", str(p["crop"])))
         for label, url in shown:
@@ -204,14 +238,15 @@ class Observer:
     def text(self, env: Envelope) -> str:
         p = env.payload
         w: dict[str, Any] = p.get("window") or {}
+        mem = self.memory(app_of(p))
         lines = [
             f"ウィンドウ: {w.get('title', '')} ({w.get('process', '')})",
             f"送られた理由: {p.get('reason', '')}",
-            f"前の観察での様子: {self.activity or 'まだ無い(このウィンドウを初めて見る)'}",
+            f"前の観察での様子: {mem.activity or 'まだ無い(このアプリを初めて見る)'}",
         ]
-        if self.recent:
+        if mem.recent:
             lines.append("最近の変化(古い順):")
-            lines += [f"- {s}" for s in self.recent]
+            lines += [f"- {s}" for s in mem.recent]
         return "\n".join(lines)
 
     async def _observe(self, env: Envelope) -> None:
@@ -235,10 +270,11 @@ class Observer:
             obs = parse_observation(c.text)
             out |= {"ok": True, **obs}
             log.info("observer: %s / %s", obs["activity"], obs["summary"])
-            self.activity = obs["activity"] or self.activity
-            self.previous = str(p["image"])
+            mem = self.memory(app_of(p))
+            mem.activity = obs["activity"] or mem.activity
+            mem.previous = str(p["image"])
             if is_news(obs["summary"]):
-                self.recent.append(obs["summary"])
+                mem.recent.append(obs["summary"])
         except asyncio.CancelledError:
             raise
         except Exception as e:

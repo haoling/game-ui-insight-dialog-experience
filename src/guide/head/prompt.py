@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
-from typing import Any
+from typing import Any, cast
 
 from guide.state import StateStore
 from guide.turn import InvokeHead
@@ -60,6 +60,23 @@ def _ago(ts: str, now: datetime) -> str:
     return f"{int(sec // 3600)}時間前"
 
 
+def _observed_lines(observed: dict[str, Any], front: Any, now: datetime) -> list[str]:
+    """観察係がアプリ(ゲーム)ごとに最後に見た様子。手前のものを先に、あとは新しい順。"""
+
+    apps = {k: cast(dict[str, Any], v) for k, v in observed.items() if isinstance(v, dict)}
+    newest = sorted(apps.items(), key=lambda kv: str(kv[1].get("seen_at") or ""), reverse=True)
+    newest.sort(key=lambda kv: kv[0] != front)  # 手前のものを先に(安定ソートなので残りは新しい順)
+    lines = ["", "# 観察係が最後に見た様子(アプリごと)"]
+    for app, d in newest:
+        mark = "(いま手前)" if app == front else ""
+        name = d.get("game") or app
+        lines.append(f"## {name}{mark} {_ago(str(d.get('seen_at')), now)}")
+        lines.append(f"様子: {d.get('activity') or '不明'}")
+        if d.get("seen"):
+            lines.append(f"画面に見えていたもの: {_dump(d['seen'])}")
+    return lines
+
+
 def _dump(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, sort_keys=True)
 
@@ -70,16 +87,11 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
     lines.append(f"ゴール: {store.goal or 'まだ決まっていない'}")
     now = datetime.now(UTC)
     facts = dict(store.facts)
-    seen_at = facts.pop("seen_at", None)
-    seen = facts.pop("seen_details", None)
+    observed = facts.pop("observed", None)
     lines.append(f"facts: {_dump(facts)}")
     lines.append(f"進捗: {_dump(store.progress)}")
-    if seen_at:
-        lines.append("")
-        lines.append(f"# 観察係が最後に画面を見たとき({_ago(seen_at, now)})")
-        lines.append(f"様子: {store.facts.get('activity') or '不明'}")
-        if seen:
-            lines.append(f"画面に見えていたもの: {_dump(seen)}")
+    if isinstance(observed, dict) and observed:
+        lines += _observed_lines(cast(dict[str, Any], observed), facts.get("foreground_app"), now)
     if store.events:
         lines.append("")
         lines.append("# 最近のゲームの出来事(古い順。かっこは何秒前か)")
