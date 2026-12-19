@@ -231,7 +231,11 @@ class ScreenEye:
             payload["roi"] = [x, y, w, h]
             payload["crop"] = to_data_uri(frame.image[y : y + h, x : x + w], CROP_MAX_WIDTH, 85)
         if self.save_dir is not None:
-            payload["saved"] = str(self._save(frame, payload))
+            try:
+                payload["saved"] = str(self._save(frame, payload))
+            except (OSError, ValueError):
+                # 保存は開発用のおまけ。失敗しても目は止めない
+                log.exception("could not save frame")
         self.frames_sent += 1
         return self._envelope("screen.frame", payload, ts=frame.ts)
 
@@ -244,7 +248,9 @@ class ScreenEye:
         path = self.save_dir / f"{stem}.png"
         PILImage.fromarray(frame.image).save(path)
         meta = {k: v for k, v in payload.items() if k not in ("image", "crop")}
-        (self.save_dir / f"{stem}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+        (self.save_dir / f"{stem}.json").write_text(
+            json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
         return path
 
 
