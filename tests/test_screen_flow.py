@@ -162,3 +162,16 @@ async def test_toast_eye_to_store() -> None:
     await mgr.wait_idle()
     assert mgr.sessions["main"].store.progress["advancements_seen"] == 1
     await mgr.aclose()
+
+
+async def test_recipe_is_counted_but_not_announced() -> None:
+    hub, mgr, head, _ = await setup()
+    env = screen("minecraft.recipe", 0, category="recipe")
+    env = env.model_copy(update={"payload": {**env.payload, "notify": False}})
+    await hub.publish(env)
+    await mgr.wait_idle()
+    store = mgr.sessions["main"].store
+    assert store.progress["recipes_seen"] == 1
+    assert store.events[-1].text == "新レシピ解禁のトーストが出た"
+    assert head.calls == []
+    await mgr.aclose()

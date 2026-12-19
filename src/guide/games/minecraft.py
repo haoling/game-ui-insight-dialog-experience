@@ -262,6 +262,9 @@ class MinecraftRules:
                         int(store.progress.get("advancements_seen", 0)) + 1
                     )
                 marks["advancement.screen"] = ts.isoformat()
+            case "minecraft.recipe":
+                text = "新レシピ解禁のトーストが出た"
+                progress["recipes_seen"] = int(store.progress.get("recipes_seen", 0)) + 1
             case _:
                 text = f"画面: {scene}"
         return _reduced({}, progress, marks, notable, text)

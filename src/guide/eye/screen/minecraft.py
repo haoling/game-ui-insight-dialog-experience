@@ -7,6 +7,8 @@
   (You Died! / 死んでしまった!)と、灰色のボタン2つ(幅200・高さ20、GUI座標)を描く
 - 進捗のトースト(``toast/advancement.png``、160x32)は、地が (33,33,33)、縁が (85,85,85)、
   外周が黒。題字は進捗・目標が黄 0xFFFF00、挑戦が桃 0xFF88FF、名前は白。右上から滑り込む
+- 新レシピ解禁のトースト(``toast/recipe.png``)は、形は同じで地が (222,222,222)、縁が
+  (170,170,170)。題字は紫 0x500050、説明は黒
 
 どちらもゲームの言語やGUIの大きさに左右されないよう、文字は読まずに色と配置で決める。
 進捗の名前を読むのは、よく見える目(VLM)の仕事にする(``roi`` を添える)。
@@ -24,6 +26,7 @@ from guide.eye.screen.scenes import Detection, Detector
 
 DEATH = "minecraft.death"
 ADVANCEMENT = "minecraft.advancement"
+RECIPE = "minecraft.recipe"
 
 _F = NDArray[np.float32]
 _B = NDArray[np.bool_]
@@ -143,9 +146,9 @@ class DeathScreen:
 
 # ---- 進捗のトースト ------------------------------------------------------------
 
-_BG = 33
 _YELLOW = (255, 255, 0)
 _PINK = (255, 136, 255)
+_PURPLE = (80, 0, 80)
 
 
 def _longest_run(mask: _B) -> tuple[int, int] | None:
@@ -167,15 +170,18 @@ def _near(px: NDArray[np.int16], color: tuple[int, int, int], tol: int) -> _B:
     return np.all(np.abs(px - c) <= tol, axis=2)
 
 
-class AdvancementToast:
-    """進捗のトースト。右上の範囲で「地が (33,33,33) の横長の箱」と「その中の黄か桃の題字」を探す。
+class Toast:
+    """右上のトースト。「地が決まった色の横長の箱」と「その中の上半分にある題字の色」を探す。
 
-    箱の高さからGUIの大きさも分かる(32ピクセル x GUIの倍率)。
+    箱の高さからGUIの大きさも分かる(32ピクセル x GUIの倍率)。種類ごとに地と題字の色を変えて使う。
     """
 
-    scene = ADVANCEMENT
+    scene: str
+    background: int
+    titles: dict[str, tuple[int, int, int]]
+    """題字の色 → data.category。"""
     threshold = 0.6
-    auto_read = False  # よく見える目をつないだら True にして、進捗の名前を読ませる
+    auto_read = False
     notify = True
 
     def __init__(self, *, min_fill: float = 0.45, min_title_px: int = 6) -> None:
@@ -186,7 +192,8 @@ class AdvancementToast:
         h0, w0 = image.shape[:2]
         x_off = w0 // 2
         region = image[: max(1, int(h0 * 0.3)), x_off:].astype(np.int16)
-        bg = _near(region, (_BG, _BG, _BG), 4)
+        c = self.background
+        bg = _near(region, (c, c, c), 4)
         none = Detection(scene=self.scene, confidence=0.0, cues={"bg_px": float(bg.sum())})
         if bg.sum() < 50:
             return none
@@ -203,14 +210,12 @@ class AdvancementToast:
         box = region[y0:y1, x0:x1]
         fill = float(bg[y0:y1, x0:x1].mean())
         upper = box[: max(1, bh // 2)]
-        yellow = int(_near(upper, _YELLOW, 40).sum())
-        pink = int(_near(upper, _PINK, 40).sum())
-        title_px = yellow + pink
-        aspect = bw / bh
+        counts = {cat: int(_near(upper, color, 40).sum()) for cat, color in self.titles.items()}
+        title_px = sum(counts.values())
         cues: dict[str, float] = {
             "fill": fill,
             "title_px": float(title_px),
-            "aspect": aspect,
+            "aspect": bw / bh,
             "box_h": float(bh),
         }
         if fill < self.min_fill or title_px < self.min_title_px:
@@ -221,7 +226,7 @@ class AdvancementToast:
             _clip01(title_px / (self.min_title_px * 5)),
         )
         data: dict[str, Any] = {
-            "category": "challenge" if pink > yellow else "advancement",
+            "category": max(counts, key=lambda k: counts[k]),
             # 地の箱は外周と縁の分だけ32より少し低い
             "gui_scale": max(1, round(bh / 28)),
         }
@@ -234,5 +239,26 @@ class AdvancementToast:
         )
 
 
+class AdvancementToast(Toast):
+    """進捗のトースト。地 (33,33,33)、題字は黄(進捗・目標)か桃(挑戦)。"""
+
+    scene = ADVANCEMENT
+    background = 33
+    titles = {"advancement": _YELLOW, "challenge": _PINK}  # noqa: RUF012
+    auto_read = False  # よく見える目をつないだら True にして、進捗の名前を読ませる
+
+
+class RecipeToast(Toast):
+    """新レシピ解禁のトースト。地 (222,222,222)、題字は紫。
+
+    レシピはよく解禁されるので、状態ストアに数えるだけで頭には知らせない。
+    """
+
+    scene = RECIPE
+    background = 222
+    titles = {"recipe": _PURPLE}  # noqa: RUF012
+    notify = False
+
+
 def detectors() -> list[Detector]:
-    return [DeathScreen(), AdvancementToast()]
+    return [DeathScreen(), AdvancementToast(), RecipeToast()]

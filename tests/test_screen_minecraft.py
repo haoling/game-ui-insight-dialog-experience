@@ -1,9 +1,21 @@
 """Minecraft の画面の検出器(死亡画面・進捗のトースト)。合成した画面で確かめる。"""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-from guide.eye.screen.minecraft import AdvancementToast, DeathScreen
+from guide.eye.screen.capture import load_image
+from guide.eye.screen.main import classify
+from guide.eye.screen.minecraft import (
+    ADVANCEMENT,
+    DEATH,
+    RECIPE,
+    AdvancementToast,
+    DeathScreen,
+    RecipeToast,
+    detectors,
+)
 from tests.screens import death_screen, pause_menu, toast, world
 
 WORLDS = ["plains", "cave", "nether", "desert", "night", "stone_wall"]
@@ -80,6 +92,40 @@ def test_second_slot_toast_is_found() -> None:
 
 
 @pytest.mark.parametrize("kind", WORLDS)
-def test_recipe_toast_and_plain_world_are_not_advancement(kind: str) -> None:
+@pytest.mark.parametrize("scale", SCALES)
+def test_recipe_toast_is_found_and_is_not_advancement(kind: str, scale: int) -> None:
+    img = toast(world(kind), scale=scale, kind="recipe")
+    det = RecipeToast().detect(img)
+    assert det.confidence >= RecipeToast.threshold
+    assert det.data == {"category": "recipe", "gui_scale": scale}
+    assert not is_toast(img)
+    # 進捗のトーストはレシピではない
+    assert RecipeToast().detect(toast(world(kind), scale=scale)).confidence < 0.6
+
+
+@pytest.mark.parametrize("kind", WORLDS)
+def test_plain_world_has_no_toast(kind: str) -> None:
     assert not is_toast(world(kind))
-    assert not is_toast(toast(world(kind), scale=2, kind="recipe"))
+    assert RecipeToast().detect(world(kind)).confidence < 0.6
+
+
+# ---- 本物のスクリーンショット(はおりんの Minecraft、3440x1351、GUI倍率5、日本語)----
+
+REAL = Path(__file__).parent / "fixtures" / "minecraft" / "screens"
+
+
+@pytest.mark.parametrize(
+    ("name", "scenes"),
+    [
+        ("advancement-nether", [ADVANCEMENT]),
+        ("recipe-snow", [RECIPE]),
+        ("death-nether", [DEATH]),
+        ("recipe-night", [RECIPE]),
+    ],
+)
+def test_real_screenshots(name: str, scenes: list[str]) -> None:
+    hits = classify(detectors(), load_image(REAL / f"{name}.png"))
+    assert [det.scene for det, hit in hits if hit] == scenes
+    for det, hit in hits:
+        if hit:
+            assert det.data.get("gui_scale", 5) == 5
