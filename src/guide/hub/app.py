@@ -89,6 +89,11 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
                 if sessions is not None
                 else None
             ),
+            "observer": (
+                {"model": sessions.observer_model.model}
+                if sessions is not None and sessions.observer_model is not None
+                else None
+            ),
         }
 
     @app.post("/api/say")

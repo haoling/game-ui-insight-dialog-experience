@@ -262,6 +262,7 @@ def test_say_endpoint_and_snapshot() -> None:
         info = client.get("/api/info").json()
         assert info["default_session"] == "debug"
         assert info["head"] == {"name": "fake", "model": "fake"}
+        assert info["observer"] is None
         with client.websocket_connect("/observe/ws") as obs:
             assert obs.receive_json()["sessions"] == []
             res = client.post("/api/say", json={"text": "やあ"})

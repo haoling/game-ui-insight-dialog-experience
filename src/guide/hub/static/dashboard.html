@@ -157,7 +157,7 @@ const DOMAIN_COLORS = {
   ptt: "#ff6b9a", audio: "#9aa5b8", stt: "#4cc2ff", screen: "#5ad08a", game: "#ffd166",
   sheet: "#7bdff2", read: "#b8f35a", head: "#c792ea", tts: "#ffb347", state: "#f4f1de",
 };
-const CABLE_LABEL = {head: "API (神経から呼ぶ)", keyboard: "HTTP"};
+const CABLE_LABEL = {head: "API (神経から呼ぶ)", observer: "API (神経から呼ぶ)", keyboard: "HTTP"};
 const PREFERRED = {eye: 180, "eye-screen": 210, mouth: 0, debugger: 90, head: -90, keyboard: 135};
 const packets = [];
 let netLayout = new Map();
@@ -287,6 +287,8 @@ function compOf(ev) {
   const name = (e.source || "").split("@")[0];
   return name === "nerve" ? null : name;  // 神経が自分で出したイベントはケーブルを通らない
 }
+// WSではなく神経のプロセス内で動く係。切断の知らせが来ないので、設定されていれば常にオンライン
+const IN_PROCESS = ["head", "keyboard"];
 function dirOf(ev) { return ev.envelope.type === "head.invoke" ? "out" : ev.dir; }
 function passes(ev) {
   const t = $("fType").value.trim(), s = $("fSession").value.trim();
@@ -316,7 +318,7 @@ function onEvent(ev) {
   if (ev.kind === "snapshot") {
     for (const [name, c] of comps) c.on = ev.components.includes(name);
     for (const name of ev.components) comps.set(name, {...(comps.get(name) || {}), on: true});
-    for (const n of ["head", "keyboard"]) if (comps.has(n)) comps.get(n).on = true;
+    for (const n of IN_PROCESS) if (comps.has(n)) comps.get(n).on = true;
     for (const t of ev.sessions || []) turns.set(t.session_id, t);
     renderSessionSel(); drawTurn();
     renderUsage(ev.usage || []);
@@ -516,6 +518,7 @@ async function init() {
   for (const name of info.known_components || []) if (!comps.has(name)) comps.set(name, {on: false});
   // 頭はWSではなく神経のプロセス内から呼ぶ。設定されていれば常にオンラインとして描く
   if (info.head) comps.set("head", {...(comps.get("head") || {}), on: true});
+  if (info.observer) { comps.set("observer", {...(comps.get("observer") || {}), on: true}); IN_PROCESS.push("observer"); }
   comps.set("keyboard", {...(comps.get("keyboard") || {}), on: true});  // 「話しかける」欄(HTTP)
   defaultSession = info.default_session || "main"; selectedSession = defaultSession;
   renderSessionSel(); drawTurn();
