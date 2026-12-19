@@ -9,7 +9,7 @@
 - GUIDE_PACE_LOW_GAP / GUIDE_PACE_HIGH_GAP: 観察係が次に見るまで空ける秒数(既定 10 / 0)。
   0 なら予算(GUIDE_OBSERVER_BUDGET)の許すかぎり見る
 - GUIDE_PACE_LOW_COOLDOWN / GUIDE_PACE_HIGH_COOLDOWN: 頭が自分から話すきっかけの間隔
-  (秒、既定 60 / 20)
+  (秒、既定 60 / 60。戦闘中は頭が話さないので、高でも速くするのは観察だけ)
 - GUIDE_PACE_HIGH_MINUTES: 高の長さの既定(分、既定 10)。頭が minutes で決めてもよい(最長 30)
 
 ウィンドウが変わった、プレイヤーが「見て」と頼んだ、頭の read_screen、見張りの知らせは、
@@ -37,7 +37,8 @@ SET_OBSERVE_MODE_TOOL: dict[str, Any] = {
         "画面を観察する頻度を切り替える。ふだんは low(省エネ。観察はゆっくりで、"
         "あなたが自分から呼ばれるのも1分に1回ほど)。"
         "ボス戦、時間制限のある戦い、大きなイベント戦など、展開が速くてすぐ反応したい場面が"
-        "始まったら high にする(数秒おきに観察し、あなたも呼ばれやすくなる。費用は数倍)。"
+        "始まったら high にする(観察係が数秒おきに細かく見て記録する。"
+        "あなたが自分から呼ばれる間隔は変わらない)。"
         "メニュー、会話、移動、ふつうの雑魚戦は low のまま。"
         "その場面が終わったら low に戻す。high は minutes 分たつと自動で low に戻るので、"
         "まだ続いていればもう一度呼んでのばす。結果は返らない。いまの頻度は「観察の頻度」に出る"
@@ -69,7 +70,7 @@ class PaceConfig:
     low_gap: float = 10.0
     high_gap: float = 0.0
     low_cooldown: float = 60.0
-    high_cooldown: float = 20.0
+    high_cooldown: float = 60.0
     high_minutes: float = 10.0
 
     @classmethod
