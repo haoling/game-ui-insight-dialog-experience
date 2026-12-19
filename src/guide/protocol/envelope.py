@@ -40,6 +40,9 @@ EventType = Literal[
     "tts.done",
     "state.changed",
     "turn.gather",
+    "plugin.hello",
+    "tool.call",
+    "tool.result",
 ]
 
 EVENT_TYPES: frozenset[str] = frozenset(get_args(EventType))

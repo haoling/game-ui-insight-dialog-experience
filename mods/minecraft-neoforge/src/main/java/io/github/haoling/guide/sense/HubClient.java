@@ -13,6 +13,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * ハブへのWebSocket。ハブから届いた封筒は onEnvelope に渡す(別スレッドから呼ばれる)。
@@ -25,6 +26,7 @@ public final class HubClient implements AutoCloseable {
 
     private final URI uri;
     private final Consumer<JsonObject> onEnvelope;
+    private final Supplier<String> hello;
     private final Logger log;
     private final BlockingQueue<String> queue = new LinkedBlockingQueue<>();
     private final Thread thread;
@@ -32,9 +34,11 @@ public final class HubClient implements AutoCloseable {
     private volatile boolean running = true;
     private volatile WebSocket socket;
 
-    public HubClient(URI uri, Logger log, Consumer<JsonObject> onEnvelope) {
+    /** hello はつなぐたびに最初に送る名乗り(plugin.hello)。 */
+    public HubClient(URI uri, Logger log, Supplier<String> hello, Consumer<JsonObject> onEnvelope) {
         this.uri = uri;
         this.onEnvelope = onEnvelope;
+        this.hello = hello;
         this.log = log;
         this.thread = new Thread(this::run, "guide-sense-hub");
         this.thread.setDaemon(true);
@@ -58,6 +62,7 @@ public final class HubClient implements AutoCloseable {
         while (running) {
             try {
                 WebSocket ws = http.newWebSocketBuilder().buildAsync(uri, new Listener()).get(10, TimeUnit.SECONDS);
+                ws.sendText(hello.get(), true).get(10, TimeUnit.SECONDS);
                 socket = ws;
                 log.info("[guide_sense] connected to hub {}", uri);
                 backoffMs = 1000;

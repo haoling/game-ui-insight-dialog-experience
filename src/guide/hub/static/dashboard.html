@@ -268,13 +268,32 @@ function renderComps() {
     const left = document.createElement("div");
     const nm = document.createElement("div"); nm.className = "name";
     const dot = document.createElement("span"); dot.className = "dot " + (c.on ? "on" : "off");
-    nm.append(dot, document.createTextNode(name));
+    nm.append(dot, document.createTextNode(c.plugin ? c.plugin.name + " (" + name + ")" : name));
     const meta = document.createElement("div"); meta.className = "meta";
     meta.textContent = c.last ? "最終 " + new Date(c.last).toLocaleTimeString() : "受信なし";
-    left.append(nm, meta);
+    left.append(nm);
+    if (c.plugin) {
+      const roles = document.createElement("div"); roles.className = "meta";
+      roles.textContent = pluginRoles(c.plugin);
+      left.append(roles);
+    }
+    left.append(meta);
     const cnt = document.createElement("div"); cnt.className = "meta"; cnt.textContent = (c.n || 0) + " 件";
     d.append(left, cnt); el.append(d);
   }
+}
+// プラグインが名乗った役割(plugin.hello)を一行にする
+function pluginRoles(p) {
+  const r = [];
+  if (p.sense) r.push("感覚器" + (p.game ? "(" + (p.game.name || p.game.id) + ")" : ""));
+  if (p.eye) r.push("目(" + p.eye + ")");
+  if (p.mouth) r.push("口");
+  if (p.say) r.push("返事の表示");
+  if (p.tools && p.tools.length) r.push("ツール: " + p.tools.join(", "));
+  return r.join(" / ") || "名乗りのみ";
+}
+function setPlugin(p) {
+  comps.set(p.component, {...(comps.get(p.component) || {on: true}), plugin: p});
 }
 function pulse(name, dir) {
   const d = $("comp-" + name); if (!d) return;
@@ -319,12 +338,18 @@ function onEvent(ev) {
     for (const [name, c] of comps) c.on = ev.components.includes(name);
     for (const name of ev.components) comps.set(name, {...(comps.get(name) || {}), on: true});
     for (const n of IN_PROCESS) if (comps.has(n)) comps.get(n).on = true;
+    for (const p of ev.plugins || []) setPlugin(p);
     for (const t of ev.sessions || []) turns.set(t.session_id, t);
     renderSessionSel(); drawTurn();
     renderUsage(ev.usage || []);
     renderComps(); drawNet(); return;
   }
   if (ev.kind === "usage") { renderUsage(ev.usage); return; }
+  if (ev.kind === "plugin") {
+    if (ev.status === "hello") setPlugin(ev.plugin);
+    else if (comps.has(ev.component)) delete comps.get(ev.component).plugin;
+    renderComps(); return;
+  }
   if (ev.kind === "component") {
     comps.set(ev.component, {...(comps.get(ev.component) || {}), on: ev.status === "connected"});
     renderComps(); drawNet(); return;

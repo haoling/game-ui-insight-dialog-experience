@@ -9,6 +9,8 @@
 
 設計メモ: 別途 Claude Doc で管理しています。
 
+感覚器・目・口・頭のツールは、どれもプラグインとして誰でも足せます。神経にWebSocketでつないで「何ができるか」を名乗るだけで、神経にゲーム専用のコードは要りません。作り方は [docs/plugins.md](docs/plugins.md)、いちばん小さい例は [examples/plugins/dice.py](examples/plugins/dice.py) です。
+
 ## 最小構成
 
 ゲームを動かしているWindows 1台と、Android 1台で動くことを目標にしています。自宅サーバやローカルGPUは、あれば使う扱いです。

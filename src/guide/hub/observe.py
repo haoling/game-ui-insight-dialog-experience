@@ -28,4 +28,8 @@ class ObserverQueue:
 
 
 def snapshot(hub: Hub) -> TapEvent:
-    return {"kind": "snapshot", "components": sorted(hub.components)}
+    return {
+        "kind": "snapshot",
+        "components": sorted(hub.components),
+        "plugins": [p.to_json() for p in hub.plugins.all()],
+    }

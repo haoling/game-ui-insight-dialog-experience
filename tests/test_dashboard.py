@@ -65,7 +65,7 @@ def test_dashboard_page_and_info() -> None:
     assert "GUIDE nerve" in client.get("/dashboard").text
     info = client.get("/api/info").json()
     assert info["debug"] is False
-    assert info["known_components"] == ["eye", "mouth"]
+    assert info["known_components"] == []
 
 
 def test_debug_publish_disabled_by_default() -> None:
@@ -89,6 +89,7 @@ def test_debug_publish_goes_through_hub_and_observer() -> None:
         assert snap == {
             "kind": "snapshot",
             "components": ["debugger"],
+            "plugins": [],
             "sessions": [],
         }
         res = client.post("/debug/publish", json={"type": "ptt.down", "payload": {"origin": "pc"}})
@@ -135,5 +136,5 @@ def test_no_debugger_component_without_debug() -> None:
     with client.websocket_connect("/observe/ws") as obs:
         snap = obs.receive_json()
         snap.pop("usage")
-        assert snap == {"kind": "snapshot", "components": [], "sessions": []}
+        assert snap == {"kind": "snapshot", "components": [], "plugins": [], "sessions": []}
         assert hub.components == frozenset()

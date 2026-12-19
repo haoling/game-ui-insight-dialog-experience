@@ -1,0 +1,292 @@
+"""プラグインを Python で書くための小さな道具。仕様は docs/plugins.md。
+
+神経のハブにWSでつなぎ、名乗り(plugin.hello)を送り、感覚器の出来事・目のフレームを送り、
+頭からのツール呼び出し(tool.call)に答える。切れたら間隔を伸ばしながらつなぎ直し、
+つなぎ直すたびに名乗り直す。封筒の細かい欄(id・時刻・trace)はハブが埋めるので送らない。
+
+    plugin = Plugin("サイコロ", component="dice")
+
+    @plugin.tool(description="サイコロを振る", parameters={...})
+    def roll_dice(args: dict[str, Any]) -> Any:
+        return {"value": random.randint(1, 6)}
+
+    asyncio.run(plugin.run())
+
+Python 以外で書くときも、同じJSONをWSで送ればよい(このファイルはその見本も兼ねる)。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import inspect
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, cast
+
+from websockets.asyncio.client import ClientConnection, connect
+
+log = logging.getLogger("guide.plugin")
+
+ToolHandler = Callable[[dict[str, Any]], Any]
+"""引数(dict)を受けて、JSONにできる結果を返す。async でもよい。例外は失敗として頭に伝わる。"""
+
+
+@dataclass(frozen=True)
+class _Tool:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    handler: ToolHandler
+
+
+class Plugin:
+    """1つのプラグイン。感覚器・目・ツールのどれを持ってもよい(いくつでも)。"""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        component: str,
+        hub: str = "ws://127.0.0.1:8765",
+        session: str = "main",
+        version: str = "",
+        game_id: str | None = None,
+        game_name: str | None = None,
+        sense: bool = False,
+        eye: str | None = None,
+        queue_max: int = 256,
+    ) -> None:
+        """component はハブのWSのパス(``/ws/<component>``)。つないでいる中で一意にする。
+
+        sense=True で感覚器、eye に呼び名を渡すと目(``frame`` で画像を送る)として名乗る。
+        """
+        self.name = name
+        self.component = component
+        self.hub = hub.rstrip("/")
+        self.session = session
+        self.version = version
+        self.game_id = game_id
+        self.game_name = game_name
+        self.sense_enabled = sense
+        self.eye = eye
+        self._tools: dict[str, _Tool] = {}
+        self._on_say: Callable[[str], Any] | None = None
+        self._on_look: Callable[[], Any] | None = None
+        self._on_speak: Callable[[int, str], Any] | None = None
+        self._on_stop: Callable[[int | None], Any] | None = None
+        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_max)
+        self.connected = asyncio.Event()
+
+    # ---- 名乗る中身 ------------------------------------------------------
+
+    def tool(
+        self,
+        name: str | None = None,
+        *,
+        description: str,
+        parameters: dict[str, Any] | None = None,
+    ) -> Callable[[ToolHandler], ToolHandler]:
+        """頭が呼べるツールを足すデコレータ。name を省くと関数名。"""
+
+        def deco(fn: ToolHandler) -> ToolHandler:
+            tool_name = name or fn.__name__
+            self._tools[tool_name] = _Tool(
+                tool_name,
+                description,
+                parameters or {"type": "object", "properties": {}},
+                fn,
+            )
+            return fn
+
+        return deco
+
+    def on_say(self, fn: Callable[[str], Any]) -> Callable[[str], Any]:
+        """頭の返事を表示する(ゲームのチャット欄など)。これを付けると say を名乗る。"""
+        self._on_say = fn
+        return fn
+
+    def on_speak(self, fn: Callable[[int, str], Any]) -> Callable[[int, str], Any]:
+        """口として声に出す(utterance_id, 文)。これを付けると mouth を名乗る。
+
+        読み終えたら ``speak_done(utterance_id)`` を呼ぶ。呼ばないと会話が先に進まない。
+        """
+        self._on_speak = fn
+        return fn
+
+    def on_stop(self, fn: Callable[[int | None], Any]) -> Callable[[int | None], Any]:
+        """口の読み上げを止める(プレイヤーが話し始めた)。止めたら speak_done(..., True)。"""
+        self._on_stop = fn
+        return fn
+
+    def speak_done(self, utterance_id: int, interrupted: bool = False) -> None:
+        self._put(
+            {
+                "type": "tts.done",
+                "payload": {"utterance_id": utterance_id, "interrupted": interrupted},
+            }
+        )
+
+    def on_look(self, fn: Callable[[], Any]) -> Callable[[], Any]:
+        """目が「今すぐ1枚」と頼まれたとき(capture.request)。reason="manual" で frame を送る。"""
+        self._on_look = fn
+        return fn
+
+    def hello(self) -> dict[str, Any]:
+        provides: dict[str, Any] = {}
+        if self.sense_enabled:
+            provides["sense"] = True
+        if self._on_say is not None:
+            provides["say"] = True
+        if self._on_speak is not None:
+            provides["mouth"] = True
+        if self.eye is not None:
+            provides["eye"] = {"label": self.eye}
+        if self._tools:
+            provides["tools"] = [
+                {"name": t.name, "description": t.description, "parameters": t.parameters}
+                for t in self._tools.values()
+            ]
+        payload: dict[str, Any] = {"name": self.name, "version": self.version}
+        if self.game_id:
+            payload["game"] = {"id": self.game_id, "name": self.game_name or self.game_id}
+        payload["provides"] = provides
+        return {"type": "plugin.hello", "payload": payload}
+
+    # ---- 送る ------------------------------------------------------------
+
+    def sense(
+        self,
+        kind: str,
+        text: str = "",
+        *,
+        notable: bool | None = None,
+        quiet: bool | None = None,
+        state: dict[str, Any] | None = None,
+        data: dict[str, Any] | None = None,
+    ) -> None:
+        """感覚器の出来事を送る(game.log)。
+
+        notable=True で頭が話すきっかけに、quiet=True で状態だけ更新(出来事の欄に残さない)。
+        state はゲームの今の値(座標・体力など)で、状態ストアの facts.sensed[ゲーム名] に重ねる。
+        """
+        payload: dict[str, Any] = {"kind": kind}
+        if text:
+            payload["text"] = text
+        if notable is not None:
+            payload["notable"] = notable
+        if quiet is not None:
+            payload["quiet"] = quiet
+        if state:
+            payload["state"] = state
+        if data:
+            payload["data"] = data
+        self._put({"type": "game.log", "payload": payload})
+
+    def frame(self, image: str, reason: str = "change") -> None:
+        """目のフレームを送る。image は ``data:image/jpeg;base64,...``(幅1280px程度に縮めて)。
+
+        reason は change(変わった)/ keyframe(一定時間ごと)/ manual(頼まれた)。
+        """
+        self._put({"type": "screen.frame", "payload": {"image": image, "reason": reason}})
+
+    def _put(self, msg: dict[str, Any]) -> None:
+        msg.setdefault("session_id", self.session)
+        if self._queue.full():
+            self._queue.get_nowait()  # 感覚器は「今」が分かればよい。古いものから捨てる
+        self._queue.put_nowait(msg)
+
+    # ---- つなぐ ----------------------------------------------------------
+
+    async def run(self) -> None:
+        """ハブにつなぎ続ける(止めるには task を cancel する)。"""
+        delay = 1.0
+        url = f"{self.hub}/ws/{self.component}?session={self.session}"
+        while True:
+            try:
+                async with connect(url) as ws:
+                    log.info("connected to %s as %s", self.hub, self.component)
+                    delay = 1.0
+                    await ws.send(json.dumps({**self.hello(), "session_id": self.session}))
+                    self.connected.set()
+                    reader = asyncio.create_task(self._read(ws))
+                    try:
+                        while True:
+                            msg = await self._queue.get()
+                            await ws.send(json.dumps(msg, ensure_ascii=False))
+                    finally:
+                        self.connected.clear()
+                        reader.cancel()
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await reader
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                log.warning("hub unavailable (%r); retry in %.0fs", e, delay)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 30.0)
+
+    async def _read(self, ws: ClientConnection) -> None:
+        async for raw in ws:
+            try:
+                env = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(env, dict):
+                continue
+            e = cast(dict[str, Any], env)
+            if "error" in e:
+                log.warning("hub rejected a message: %s", str(raw)[:300])
+                continue
+            match e.get("type"):
+                case "tool.call":
+                    asyncio.create_task(self._call_tool(e))  # noqa: RUF006
+                case "tts.play":
+                    p = cast(dict[str, Any], e.get("payload") or {})
+                    text = str(p.get("text", ""))
+                    if self._on_speak is not None:
+                        await _maybe_await(self._on_speak(int(p.get("utterance_id", -1)), text))
+                    elif self._on_say is not None:
+                        await _maybe_await(self._on_say(text))
+                case "tts.stop":
+                    if self._on_stop is not None:
+                        utt = cast(dict[str, Any], e.get("payload") or {}).get("utterance_id")
+                        await _maybe_await(self._on_stop(None if utt is None else int(utt)))
+                case "capture.request":
+                    if self._on_look is not None:
+                        await _maybe_await(self._on_look())
+                case _:
+                    pass
+
+    async def _call_tool(self, env: dict[str, Any]) -> None:
+        p = cast(dict[str, Any], env.get("payload") or {})
+        name = str(p.get("name", ""))
+        args = p.get("arguments")
+        out: dict[str, Any] = {"name": name}
+        tool = self._tools.get(name)
+        try:
+            if tool is None:
+                raise KeyError(f"unknown tool: {name}")
+            arguments = cast(dict[str, Any], args) if isinstance(args, dict) else {}
+            result = await _maybe_await(tool.handler(arguments))
+            out |= {"ok": True, "result": result}
+        except Exception as e:
+            log.warning("tool %s failed: %r", name, e)
+            out |= {"ok": False, "error": str(e) or repr(e)}
+        self._put(
+            {
+                "type": "tool.result",
+                "session_id": env.get("session_id") or self.session,
+                "correlation_id": env.get("id"),
+                "trace_id": env.get("trace_id"),
+                "payload": out,
+            }
+        )
+
+
+async def _maybe_await(value: Any) -> Any:
+    if inspect.isawaitable(value):
+        return await value
+    return value

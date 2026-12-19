@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import re
 from collections.abc import AsyncGenerator
 from importlib.resources import files
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
@@ -22,8 +24,9 @@ if TYPE_CHECKING:
 
 DEBUG_COMPONENT = "debugger"
 DEBUG_SOURCE = f"{DEBUG_COMPONENT}@dashboard"
-KNOWN_COMPONENTS = ("eye", "mouth")
-"""常に図に出すコンポーネント。つながっていなければオフラインで表示する。"""
+KNOWN_COMPONENTS: tuple[str, ...] = ()
+"""常に図に出すコンポーネント。口・目・感覚器はどれもプラグインなので、つないだものだけ出す
+(使わないものが「受信なし」で並ばないように)。"""
 DEBUG_SESSION = "debug"
 MAIN_SESSION = "main"
 KEYBOARD_SOURCE = "keyboard@dashboard"
@@ -192,6 +195,9 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
     @app.websocket("/ws/{component}")
     async def ws(websocket: WebSocket, component: str) -> None:  # pyright: ignore[reportUnusedFunction]
         await websocket.accept()
+        # 省いた欄を埋める既定値(プラグインは type と payload だけ送ればよい)
+        conn_session = websocket.query_params.get("session") or default_session
+        conn_game: str | None = None
 
         async def send(env: Envelope) -> None:
             await websocket.send_text(env.model_dump_json())
@@ -201,7 +207,13 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
             while True:
                 raw = await websocket.receive_text()
                 try:
-                    env = Envelope.model_validate_json(raw)
+                    data = json.loads(raw)
+                    if not isinstance(data, dict):
+                        raise ValueError("an envelope must be a JSON object")
+                    filled = fill_defaults(
+                        cast(dict[str, Any], data), component, conn_session, conn_game
+                    )
+                    env = Envelope.model_validate(filled)
                 except ValidationError as e:
                     await websocket.send_json(
                         {
@@ -210,6 +222,13 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
                         }
                     )
                     continue
+                except ValueError as e:
+                    await websocket.send_json({"error": "invalid_json", "detail": str(e)})
+                    continue
+                if env.type == "plugin.hello":
+                    g = env.payload.get("game")
+                    if isinstance(g, dict) and cast(dict[str, Any], g).get("id"):
+                        conn_game = str(cast(dict[str, Any], g)["id"])
                 await hub.publish(env)
         except WebSocketDisconnect:
             pass
@@ -218,3 +237,26 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
                 hub.disconnect(component)
 
     return app
+
+
+_NOT_SOURCE = re.compile(r"[^a-z0-9_-]+")
+
+
+def fill_defaults(
+    data: dict[str, Any], component: str, session_id: str, game: str | None
+) -> dict[str, Any]:
+    """プラグインが省いた封筒の欄を埋める。
+
+    id・ts・trace_id・span_id は Envelope の既定値で、source は ``<component>@plugin``、
+    session_id は接続のクエリ ``?session=``(無ければ既定のセッション)、game は名乗りのゲーム。
+    """
+    out = dict(data)
+    if "source" not in out:
+        name = _NOT_SOURCE.sub("-", component.lower()).strip("-") or "plugin"
+        if not name[0].isalpha():
+            name = f"p{name}"
+        out["source"] = f"{name}@plugin"
+    out.setdefault("session_id", session_id)
+    if game is not None:
+        out.setdefault("game", game)
+    return out

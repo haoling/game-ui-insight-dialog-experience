@@ -44,6 +44,25 @@ public final class Envelope {
         return env;
     }
 
+    /**
+     * プラグインの名乗り(docs/plugins.md)。つなぐたびに最初に送る。
+     * 感覚器(Minecraft)と返事の表示(チャット欄)を名乗る。
+     */
+    public static JsonObject pluginHello(Instant ts, String source, String sessionId, String modVersion) {
+        JsonObject game = new JsonObject();
+        game.addProperty("id", "minecraft");
+        game.addProperty("name", "Minecraft");
+        JsonObject provides = new JsonObject();
+        provides.addProperty("sense", true);
+        provides.addProperty("say", true);
+        JsonObject payload = new JsonObject();
+        payload.addProperty("name", "GUIDE Sense (Minecraft)");
+        payload.addProperty("version", modVersion);
+        payload.add("game", game);
+        payload.add("provides", provides);
+        return event("plugin.hello", ts, source, sessionId, newTraceId(), payload);
+    }
+
     public static String newTraceId() {
         return nonZeroHex(16);
     }
