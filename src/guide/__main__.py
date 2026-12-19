@@ -28,7 +28,7 @@ from guide.dotenv import load_dotenv
 from guide.head import PromptLayers, head_from_env
 from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
-from guide.observe.config import observe_from_env, read_model_from_env
+from guide.observe.config import observe_from_env
 from guide.session import SessionManager
 from guide.statedb import StateDB
 from guide.turn import TurnConfig
@@ -93,13 +93,10 @@ def main() -> None:
     db = StateDB(os.environ.get("GUIDE_DB") or "guide.db")
     head, system_repair = head_from_env()
     policy, observer_model, budget = observe_from_env(db=db)
-    read_model = read_model_from_env()
     if observer_model is None:
         log.warning("観察係なし(GUIDE_OBSERVER_MODEL が空): 画面の目のフレームは見ずに捨てます")
     else:
         log.info("観察係: %s、予算 $%.2f/時", observer_model.model, budget.per_hour)
-        if read_model is not None:
-            log.info("read_screen に答えるモデル: %s", read_model.model)
     sessions = SessionManager(
         hub,
         head,
@@ -108,7 +105,6 @@ def main() -> None:
         db=db,
         policy=policy,
         observer_model=observer_model,
-        read_model=read_model,
         budget=budget,
         turn=turn_from_env(),
         observer_hints=os.environ.get("GUIDE_OBSERVER_HINTS", "1").lower()

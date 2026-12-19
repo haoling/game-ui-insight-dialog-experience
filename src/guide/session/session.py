@@ -80,6 +80,12 @@ MANUAL = "manual"
 """頼まれて撮ったフレームの reason。"""
 PLUGIN_WINDOW = "plugin:"
 """プラグインの目のフレームに付ける window.key の頭。"""
+HEAD_IMAGE_MAX_AGE_SEC = 60.0
+"""頭に見せる画像は、撮ってからこの秒数のうちに頭を呼んだときだけ添える。"""
+HEAD_IMAGES = 2
+"""1回の頭の呼び出しに添える画像の数の上限。"""
+FRAMES_KEPT = 6
+"""観察係の答えが来たときに頭へ回せるよう、最近のフレームの画像をいくつ覚えておくか。"""
 READ_TIMEOUT_SEC = 90.0
 """頭の read_screen に、この秒数たっても観察係の答えが無ければ失敗として返す。"""
 HINT_EVENTS = 5
@@ -185,7 +191,6 @@ class Session:
         db: StateDB | None = None,
         policy: CapturePolicy | None = None,
         observer_model: Asker | None = None,
-        read_model: Asker | None = None,
         budget: Budget | None = None,
         turn: TurnConfig | None = None,
         observer_hints: bool = True,
@@ -213,9 +218,7 @@ class Session:
         self.policy = policy or CapturePolicy(db=db)
         self.observer: Observer | None = None
         if observer_model is not None:
-            self.observer = Observer(
-                observer_model, budget or Budget(), hub.publish, reader=read_model
-            )
+            self.observer = Observer(observer_model, budget or Budget(), hub.publish)
         self.window: dict[str, Any] | None = None
         """目が今見ている手前のウィンドウ(key, title, process, allow)。"""
         self._asking: set[asyncio.Task[None]] = set()
@@ -224,6 +227,10 @@ class Session:
         self._timers: set[asyncio.Task[None]] = set()
         self.read_timeout = read_timeout
         self._reads: dict[str, _Read] = {}
+        self._frame_images: dict[str, str] = {}
+        """最近のフレームの id → 画像。観察係が「頭に見せたほうがよい」と言ったら頭に回す。"""
+        self._head_images: list[tuple[float, str, str]] = []
+        """次に頭を呼ぶときに添える画像(撮った時刻、なぜ見せるか、画像)。"""
         """頭の read_screen で目に頼んで、観察係の答えを待っているもの(tool.call の id ごと)。"""
         self.game_names: dict[str, str] = {}
         """プラグインが名乗ったゲームIDと人向けの名前。プラグインが切れても名前を変えないよう覚えておく。"""
@@ -514,6 +521,14 @@ class Session:
                 }
             )
 
+    def _keep_image(self, env: Envelope) -> None:
+        image = env.payload.get("image")
+        if not isinstance(image, str):
+            return
+        self._frame_images[env.id] = image
+        while len(self._frame_images) > FRAMES_KEPT:
+            del self._frame_images[next(iter(self._frame_images))]
+
     def _frame(self, env: Envelope) -> None:
         component = component_of(env.source)
         plugin = self.hub.plugins.get(component)
@@ -525,6 +540,7 @@ class Session:
         if w is None or not w["allow"] or w["key"] != key:
             log.warning("dropped a frame of a window that is not allowed: %s", key)
             return
+        self._keep_image(env)
         if self.observer is not None:
             group = w.get("group")
             self.observer.offer(env, group, self.hints_for(group, env), self._question(env))
@@ -536,6 +552,7 @@ class Session:
         """
         if self.observer is None:
             return
+        self._keep_image(env)
         window = plugin_window(plugin)
         framed = env.model_copy(update={"payload": {**env.payload, "window": window}})
         group = plugin.game_name or plugin.eye
@@ -550,6 +567,20 @@ class Session:
         """観察係の答えを状態ストアに当てる。頭に声をかけさせるなら True。"""
         p = env.payload
         read = self._reads.pop(str(p.get("requested_by") or ""), None)
+        image = self._frame_images.pop(env.correlation_id or "", None)
+        if image is not None:
+            # 頭が自分の目で見るべき画像: 頭が read_screen で頼んだ / プレイヤーが「見て」と頼んだ /
+            # 観察係が「文だけでは伝わらない」と言った
+            if read is not None:
+                why = f"read_screen で頼んだ画面(質問: {read.question})"
+            elif p.get("reason") == MANUAL:
+                why = "プレイヤーが「今の画面を見て」と頼んだ画面"
+            elif p.get("ok") and p.get("show_head") and p.get("notable"):
+                why = "観察係が「文だけでは伝わりにくい」と添えた画面"
+            else:
+                why = ""
+            if why:
+                self._head_images.append((self.clock(), why, image))
         if read is not None:
             await self._answer_read(env, read)
         if not p.get("ok"):
@@ -769,6 +800,20 @@ class Session:
             self.store.remember("player", cmd.utterance)
             self._dirty = True
         messages = build_messages(self.layers, self.store, cmd, self.hub.plugins.tools())
+        now = self.clock()
+        fresh = [
+            (why, img) for t, why, img in self._head_images if now - t <= HEAD_IMAGE_MAX_AGE_SEC
+        ]
+        self._head_images = []
+        fresh = fresh[-HEAD_IMAGES:]
+        images = [img for _, img in fresh]
+        if fresh:
+            lines = ["", "# 添えた画像(古い順)"]
+            lines += [f"- {i + 1}枚目: {why}" for i, (why, _) in enumerate(fresh)]
+            lines.append(
+                "画像は自分の目で確かめる。観察係の文と画像が食い違っていたら、画像を信じる。"
+            )
+            messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\n".join(lines)}
         invoke = cause.child(
             "head.invoke",
             NERVE_SOURCE,
@@ -779,21 +824,26 @@ class Session:
                 "results": len(cmd.results),
                 "model": self.head.model,
                 "messages": messages,
+                "images": len(images),
             },
         )
         await self.hub.publish(invoke)
         self._head_task = asyncio.create_task(
-            self._call_head(cmd.invocation_id, messages, invoke),
+            self._call_head(cmd.invocation_id, messages, invoke, images),
             name=f"head:{self.session_id}:{cmd.invocation_id}",
         )
 
     async def _call_head(
-        self, invocation_id: int, messages: list[dict[str, str]], invoke: Envelope
+        self,
+        invocation_id: int,
+        messages: list[dict[str, str]],
+        invoke: Envelope,
+        images: list[str] | None = None,
     ) -> None:
         started = time.monotonic()
         payload: dict[str, Any] = {"invocation_id": invocation_id}
         try:
-            completion = await self.head.complete(messages)
+            completion = await self.head.complete(messages, images or ())
             parsed = await parse_head_output(completion.text, self.system_repair)
             payload |= {"model": completion.model, "usage": completion.usage}
             if parsed.output is not None:

@@ -16,9 +16,10 @@ READ_SCREEN = "read_screen"
 READ_SCREEN_TOOL: dict[str, Any] = {
     "name": READ_SCREEN,
     "description": (
-        "いまの画面をその場で1枚撮り、観察係に question を添えて見てもらう。"
-        "画面に何が出ているか、文字や数値を確かめたいときに使う。"
-        "答えはあとのターンの「届いた結果」に answer として届く"
+        "いまの画面をその場で1枚撮って、あなた自身が画像で見る。"
+        "画面に何が出ているか、物の数や並び、文字や数値を確かめたいときに使う。"
+        "画像はあとのターンで「届いた結果」と一緒に添えられる。"
+        "観察係が question に答えた answer も付く"
     ),
     "parameters": {
         "type": "object",

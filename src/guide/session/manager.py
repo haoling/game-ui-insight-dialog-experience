@@ -28,7 +28,6 @@ class SessionManager:
         db: StateDB | None = None,
         policy: CapturePolicy | None = None,
         observer_model: Asker | None = None,
-        read_model: Asker | None = None,
         budget: Budget | None = None,
         turn: TurnConfig | None = None,
         observer_hints: bool = True,
@@ -42,7 +41,6 @@ class SessionManager:
         self.db = db
         self.policy = policy or CapturePolicy(db=db)
         self.observer_model = observer_model
-        self.read_model = read_model
         self.budget = budget or Budget()
         """観察係の予算はセッションをまたいで1つ。"""
         self.turn = turn
@@ -65,7 +63,6 @@ class SessionManager:
                 db=self.db,
                 policy=self.policy,
                 observer_model=self.observer_model,
-                read_model=self.read_model,
                 budget=self.budget,
                 turn=self.turn,
                 observer_hints=self.observer_hints,

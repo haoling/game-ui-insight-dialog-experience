@@ -112,7 +112,7 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
            "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}]
 ```
 
-ほかのツールと違い、`tool.result` で答えるのではなく、届いた `tool.call` の `id` を `correlation_id` に入れた `screen.frame`(`reason: "manual"`)を返します。神経が観察係に頭の `question` を添えて見せ、答え(`answer`)を `tool.result` にして頭に渡します。
+ほかのツールと違い、`tool.result` で答えるのではなく、届いた `tool.call` の `id` を `correlation_id` に入れた `screen.frame`(`reason: "manual"`)を返します。神経が観察係に頭の `question` を添えて見せ、答え(`answer`)を `tool.result` にして頭に渡します。頭はそのとき、撮った画像も自分で見ます。
 
 ```json
 ← {"type": "tool.call", "id": "01J...", "payload": {"name": "read_screen", "arguments": {"question": "体力は?"}}}

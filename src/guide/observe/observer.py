@@ -37,6 +37,7 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "notable": {"type": "boolean"},
         "details": {"type": "object"},
         "answer": {"type": "string"},
+        "show_head": {"type": "boolean"},
     },
     "required": ["activity", "game", "playing", "summary", "notable"],
     "additionalProperties": False,
@@ -77,7 +78,9 @@ JSONで答える:
    (死亡、進捗や実績、新しいレシピ、珍しい入手、危険、失敗、困っていそう)。
    前回の画像にもすでに出ていた出来事(同じ死亡画面、同じ通知)は、もう伝えたので false
  "details": {読めた文字や数値},
- "answer": "相棒からの質問への答え(質問が無ければ省く)"}
+ "answer": "相棒からの質問への答え(質問が無ければ省く)",
+ "show_head": 相棒が自分の目でこの画像を見たほうがよいなら true
+   (物の並びや配置、地図、図、たくさんの物の数、読み切れない文字など、文だけでは伝わりにくいもの)}
 """
 
 _RANK = {"manual": 4, "new_window": 3, "change": 2, "keyframe": 1}
@@ -112,6 +115,7 @@ def parse_observation(text: str) -> dict[str, Any]:
         "notable": bool(d.get("notable", False)),
         "details": dict(details) if isinstance(details, dict) else {},  # pyright: ignore[reportUnknownArgumentType]
         "answer": str(d.get("answer") or ""),
+        "show_head": bool(d.get("show_head", False)),
     }
 
 
@@ -162,12 +166,8 @@ class Observer:
         *,
         history: int = 5,
         timeout: float = 45.0,
-        reader: Asker | None = None,
     ) -> None:
         self.model = model
-        self.reader = reader
-        """頭の read_screen の質問に答えるモデル。None なら観察係と同じモデル。
-        数を数える・小さい文字を読むなど、ふだんの観察より難しいことを聞かれるので分けられる。"""
         self.timeout = timeout
         """1回の呼び出しの上限(秒)。OpenRouter は待つあいだ空白を送り続けることがあり、
         HTTPの読み取りタイムアウトでは切れないので、呼び出し全体に上限をかける。"""
@@ -333,17 +333,13 @@ class Observer:
         }
         if env.id in self._hints:
             out["hints"] = self._hints[env.id]
-        model = self.model
         if env.id in self._questions:
             out["question"] = self._questions[env.id]
             out["requested_by"] = env.correlation_id  # 頭の read_screen(tool.call)の id
-            if self.reader is not None:
-                model = self.reader
-                out["model"] = model.model
         try:
             log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
             c = await asyncio.wait_for(
-                model.ask(self.messages(env), (), OBSERVATION_SCHEMA, "observation"),
+                self.model.ask(self.messages(env), (), OBSERVATION_SCHEMA, "observation"),
                 self.timeout,
             )
             cost = _cost(c.usage)

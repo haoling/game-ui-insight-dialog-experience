@@ -2,8 +2,6 @@
 
 - GUIDE_OBSERVER_MODEL: 観察係のVLM(例 google/gemini-2.5-flash)。空なら観察係はいない
   (画面の目が送ってきたフレームは見ずに捨てる)
-- GUIDE_READ_MODEL: 頭の read_screen の質問に答えるVLM。空なら観察係と同じモデル。
-  数を数える・細かい文字を読むなど、ふだんの観察より難しい頼みなので、強いモデルを選べる
 - GUIDE_OBSERVER_BUDGET: 観察係の予算(1時間あたりのドル。既定 1.0)。APIが返す実際の費用で数える
 - GUIDE_SYSTEM_MODEL: 撮ってよいか迷ったときに文字だけで聞くモデル(出力の補正と同じもの)
 - GUIDE_CAPTURE_ALLOW / GUIDE_CAPTURE_DENY: 撮る/撮らないウィンドウ
@@ -51,18 +49,3 @@ def observe_from_env(
         )
     budget = Budget(float(e.get("GUIDE_OBSERVER_BUDGET") or DEFAULT_PER_HOUR))
     return CapturePolicy.from_env(e, db=db, model=system), observer, budget
-
-
-def read_model_from_env(env: Mapping[str, str] | None = None) -> Asker | None:
-    """頭の read_screen に答えるモデル(GUIDE_READ_MODEL)。空なら None(観察係が答える)。"""
-    e = os.environ if env is None else env
-    if not e.get("GUIDE_READ_MODEL"):
-        return None
-    return OpenAICompatHead(
-        base_url=e.get("GUIDE_HEAD_BASE_URL") or DEFAULT_BASE_URL,
-        api_key=e.get("GUIDE_HEAD_API_KEY"),
-        model=e["GUIDE_READ_MODEL"],
-        name="reader",
-        role="observer",
-        timeout=60.0,
-    )

@@ -38,7 +38,7 @@
 | `GUIDE_HEAD` | `fake` | 頭の実装。`fake`(決まった返事をする偽物)か `openai`(OpenAI互換API) |
 | `GUIDE_HEAD_BASE_URL` | `https://openrouter.ai/api/v1` | OpenAI互換APIの接続先 |
 | `GUIDE_HEAD_API_KEY` | 未設定 | APIキー |
-| `GUIDE_HEAD_MODEL` | 未設定 | 頭のモデル(`openai` のとき必須。例 `google/gemini-2.5-flash`) |
+| `GUIDE_HEAD_MODEL` | 未設定 | 頭のモデル(`openai` のとき必須。例 `google/gemini-2.5-flash`)。画像を読めるモデルにする(頼まれた画面は頭が自分で見るため) |
 | `GUIDE_HEAD_STRUCTURED` | `1` | `1` で構造化出力(JSONスキーマ指定)を使う。対応していないモデルは `0` |
 | `GUIDE_SYSTEM_MODEL` | 未設定 | 指定すると、頭の出力が壊れていたときに同じ接続先のこのモデルで直す |
 | `GUIDE_GAME_PROFILE_FILE` / `GUIDE_CHARACTER_FILE` / `GUIDE_ADVANCED_FILE` | 未設定 | プロンプトの層2〜4の文面を書いたファイル |
@@ -92,7 +92,7 @@ uv run --extra screen guide-eye-screen   # ゲームPC(Windows)で。mss / numpy
 1. 画面の目は一番手前のウィンドウを見張り、変わったらタイトルとプロセス名だけを神経へ送ります(`window.focus`。画素は読まない)
 2. 神経が撮ってよいかを決めて返します(`capture.permit`)。決め方は下の表の順。返事が来るまで、また撮らないと言われたウィンドウは撮りません。モニター全体は撮りません
 3. 撮ってよいウィンドウの中身だけを撮り、ウィンドウが変わった直後・前に送った画像から大きく変わったとき(2秒に1回まで)・30秒ごとに `screen.frame` を送ります。載せるのは縮小したウィンドウ全体(幅1280pxまでのJPEG)と、変わったのが一部なら、その切り抜きです
-4. 観察係が前回の画像と見比べて「何をしているか」「何が変わったか」「声をかける価値があるか」を書き(`screen.observed`)、神経が状態ストア(ゲームごとの `facts.observed`)と出来事に入れます。声をかける価値があれば、頭が自分から話すかを決めます。頭は画像を見ず、観察を読むだけです
+4. 観察係が前回の画像と見比べて「何をしているか」「何が変わったか」「声をかける価値があるか」を書き(`screen.observed`)、神経が状態ストア(ゲームごとの `facts.observed`)と出来事に入れます。声をかける価値があれば、頭が自分から話すかを決めます。ふだん頭は観察の文を読むだけですが、プレイヤーが「見て」と頼んだ画面、頭が `read_screen` で頼んだ画面、観察係が「文だけでは伝わりにくい」(`show_head`)と言った画面は、頭にも画像を添えます
 
 撮ってよいかの決め方(先に当たったものが勝つ):
 
@@ -139,7 +139,6 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 | 変数 | 既定 | 内容 |
 | --- | --- | --- |
 | `GUIDE_OBSERVER_MODEL` | 未設定 | 観察係のモデル(画像を読めるもの)。未設定なら観察係はおらず、届いたフレームは見ずに捨てる。接続先とキーは頭と同じ |
-| `GUIDE_READ_MODEL` | 未設定 | 頭が read_screen で聞いた質問に答えるモデル(画像を読めるもの)。数を数える・細かい文字を読むなど難しい頼みなので、観察係より強いモデルにできる。未設定なら観察係のモデルが答える |
 | `GUIDE_OBSERVER_BUDGET` | `1.0` | 観察係の予算(1時間あたりのドル) |
 | `GUIDE_SYSTEM_MODEL` | 未設定 | 撮ってよいか迷ったときに文字だけで聞くモデル(出力の補正と同じもの) |
 | `GUIDE_CAPTURE_ALLOW` | 未設定 | 撮るウィンドウ(プロセス名かタイトルの一部、カンマ区切り) |
