@@ -205,3 +205,51 @@ async def test_launcher_and_game_share_one_memory() -> None:
     observed = mgr.sessions["main"].store.facts["observed"]
     assert list(observed) == ["Endfield"]
     assert observed["Endfield"]["activity"] == "ゲームを始めた"
+
+
+async def test_look_request_from_the_mod_is_observed_and_handed_to_the_head() -> None:
+    """MinecraftでShift+スクショキー → Modの look.request → 目がその場で1枚 → 観察係 → 頭。"""
+    hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick = await setup()
+    await tick()  # 撮ってよいと返る
+    await tick()  # 最初の1枚(new_window)
+    t[0] = 1.0
+    await tick()
+    assert len(vlm.calls) == 1  # 変化も無く間隔前なので、ふつうは送られない
+    look = Envelope(
+        type="game.log",
+        source="mod@gamepc",
+        session_id="main",
+        game="minecraft",
+        payload={"kind": "look.request", "text": "見て", "data": {}},
+    )
+    await hub.publish(look)
+    await mgr.wait_idle()
+    req = [e for e in to_eye if e.type == "capture.request"]
+    assert len(req) == 1 and req[0].correlation_id == look.id
+    await tick()  # 変化が無くても送る
+    assert len(vlm.calls) == 2
+    assert "送られた理由: manual" in vlm.calls[1]["messages"][-1]["content"]
+    # 観察係が「変化なし・notable でない」と答えても、頼まれたので頭に渡す
+    assert len(head.calls) == 1
+    assert "requested" in head.calls[0][-1]["content"]
+    s = mgr.sessions["main"]
+    assert not any(n.kind == "look.request" for n in s.store.events)
+
+
+async def test_look_request_without_the_screen_eye_is_noted() -> None:
+    hub = Hub()
+    notes: list[dict] = []
+    hub.add_tap(lambda ev: notes.append(ev))
+    mgr = SessionManager(hub, FakeHead(), db=StateDB(":memory:"), clock=lambda: 100.0)
+    await hub.publish(
+        Envelope(
+            type="game.log",
+            source="mod@gamepc",
+            session_id="main",
+            game="minecraft",
+            payload={"kind": "look.request", "text": "見て", "data": {}},
+        )
+    )
+    await mgr.wait_idle()
+    assert any("画面の目がつながっていない" in str(n.get("text")) for n in notes)
+    await mgr.aclose()

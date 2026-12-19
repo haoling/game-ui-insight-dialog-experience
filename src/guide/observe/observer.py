@@ -58,6 +58,11 @@ OBSERVER_PROMPT = """\
   画面とModの値が食い違っていたら details の mismatch に書く
 - 「Modやログが伝えた最近の出来事」にある出来事(死亡、進捗など)は、相棒はもう知っている。
   画面にその出来事が出ていても notable にしない
+- 送られた理由が manual のときは、プレイヤーが「今の画面を見て」と頼んだ。変化が無くても、
+  いま画面に何が出ているかを activity と details にしっかり書く。チャット欄の
+  「[GUIDE] 観察係に見せます」はこの頼みの表示なので、出来事として扱わない
+- チャット欄の「[GUIDE] …」「[あなた → GUIDE] …」は、プレイヤーと相棒(このシステム)の会話。
+  ゲームの出来事として扱わない
 
 JSONで答える:
 {"activity": "いま何をしているか(一文)",
@@ -70,7 +75,8 @@ JSONで答える:
  "details": {読めた文字や数値}}
 """
 
-_RANK = {"new_window": 3, "change": 2, "keyframe": 1}
+_RANK = {"manual": 4, "new_window": 3, "change": 2, "keyframe": 1}
+"""manual はプレイヤーが「見て」と頼んだフレーム。何より先に、予算の待ちもせずに見る。"""
 
 
 def _priority(env: Envelope) -> tuple[int, float]:
@@ -235,7 +241,10 @@ class Observer:
 
     async def _run(self) -> None:
         try:
+            manual = self.pending is not None and self.pending.payload.get("reason") == "manual"
             wait = self.budget.wait()
+            if manual and wait != float("inf"):
+                wait = 0.0  # 頼まれたら待たせない(予算0で観察を切っているときだけは見ない)
             if wait > 0:
                 await asyncio.sleep(min(wait, 3600.0))
             env, self.pending = self.pending, None

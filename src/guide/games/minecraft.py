@@ -232,8 +232,8 @@ class MinecraftRules:
             case "screen.close":
                 quiet = True
                 facts["screen"] = None
-            case "advancement.chat" | "overlay":
-                # 正解の記録にだけ書く kind。ハブに来ても二重に数えない
+            case "advancement.chat" | "overlay" | "look.request":
+                # 正解の記録にだけ書く kind と、「見て」の合図(観察の結果のほうを出来事に残す)
                 quiet = True
             case _:
                 pass
