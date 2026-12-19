@@ -37,7 +37,7 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "notable": {"type": "boolean"},
         "details": {"type": "object"},
         "answer": {"type": "string"},
-        "show_head": {"type": "boolean"},
+        "show_head_reason": {"type": "string"},
     },
     "required": ["activity", "game", "playing", "summary", "notable"],
     "additionalProperties": False,
@@ -79,8 +79,15 @@ JSONで答える:
    前回の画像にもすでに出ていた出来事(同じ死亡画面、同じ通知)は、もう伝えたので false
  "details": {読めた文字や数値},
  "answer": "相棒からの質問への答え(質問が無ければ省く)",
- "show_head": 相棒が自分の目でこの画像を見たほうがよいなら true
-   (物の並びや配置、地図、図、たくさんの物の数、読み切れない文字など、文だけでは伝わりにくいもの)}
+ "show_head_reason": ふだんは空文字 ""。}
+
+show_head_reason について: 相棒は画像を見ずにあなたの文だけを読む。
+画像を相棒にも見せるのは高くつくので、ほとんどの観察では空文字にする。次の両方に当てはまるときだけ、見せる理由を一文で書く。
+- notable が true(相棒が声をかける変化)である
+- その変化の中身が、文では伝えきれない
+  (新しく出た地図や図、細かい表や一覧、組み上がった装置の配置など)
+メニュー、チャット欄、ロード画面、景色が変わっただけ、視点が動いただけ、ふつうのプレイ画面は、必ず空文字。
+迷ったら空文字。
 """
 
 _RANK = {"manual": 4, "new_window": 3, "change": 2, "keyframe": 1}
@@ -115,7 +122,9 @@ def parse_observation(text: str) -> dict[str, Any]:
         "notable": bool(d.get("notable", False)),
         "details": dict(details) if isinstance(details, dict) else {},  # pyright: ignore[reportUnknownArgumentType]
         "answer": str(d.get("answer") or ""),
-        "show_head": bool(d.get("show_head", False)),
+        # 理由を書かせる。「見せる?」と真偽だけ聞くと、ほとんど true と答えるモデルがあった
+        "show_head": bool(d.get("notable")) and bool(str(d.get("show_head_reason") or "").strip()),
+        "show_head_reason": str(d.get("show_head_reason") or ""),
     }
 
 

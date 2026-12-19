@@ -390,3 +390,15 @@ async def test_manual_frame_is_not_observed_when_the_budget_is_zero() -> None:
     await asyncio.sleep(0.05)
     assert obs.busy
     await obs.aclose()
+
+
+def test_show_head_needs_a_reason_and_a_notable_change() -> None:
+    from guide.observe.observer import parse_observation
+
+    def parsed(**kw):
+        return parse_observation(json.dumps(observation(**kw)))
+
+    assert not parsed(notable=True, show_head_reason="")["show_head"]
+    assert not parsed(notable=False, show_head_reason="地図が出た")["show_head"]
+    assert not parsed(notable=True, show_head=True)["show_head"]  # 真偽だけでは見せない
+    assert parsed(notable=True, show_head_reason="地図が出た")["show_head"]

@@ -576,7 +576,7 @@ class Session:
             elif p.get("reason") == MANUAL:
                 why = "プレイヤーが「今の画面を見て」と頼んだ画面"
             elif p.get("ok") and p.get("show_head") and p.get("notable"):
-                why = "観察係が「文だけでは伝わりにくい」と添えた画面"
+                why = f"観察係が「文だけでは伝わりにくい」と添えた画面({p.get('show_head_reason')})"
             else:
                 why = ""
             if why:

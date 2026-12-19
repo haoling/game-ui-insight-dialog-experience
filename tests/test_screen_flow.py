@@ -356,8 +356,10 @@ async def test_observer_can_hand_the_picture_to_the_head() -> None:
     """観察係が「文だけでは伝わりにくい」(show_head)と言った notable な画面は、頭も画像で見る。
     そうでない観察では画像を添えない。"""
     answers = [
-        observation(summary="ワールドに入った", notable=True, show_head=False),
-        observation(summary="複雑な配線の装置が完成した", notable=True, show_head=True),
+        observation(summary="ワールドに入った", notable=True, show_head_reason=""),
+        observation(
+            summary="複雑な配線の装置が完成した", notable=True, show_head_reason="配線の配置"
+        ),
     ]
     hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick = await setup(answers=answers)
     await tick()
@@ -369,4 +371,4 @@ async def test_observer_can_hand_the_picture_to_the_head() -> None:
     t[0] = 100.0
     await tick()
     assert len(head.images) == 2 and len(head.images[1]) == 1
-    assert "観察係が「文だけでは伝わりにくい」と添えた画面" in head.calls[1][-1]["content"]
+    assert "文だけでは伝わりにくい」と添えた画面(配線の配置)" in head.calls[1][-1]["content"]
