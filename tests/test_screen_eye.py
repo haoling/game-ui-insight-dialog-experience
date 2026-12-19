@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
+from guide.eye.screen.capture import NOTHING, WindowCapture, WindowInfo
 from guide.eye.screen.diff import FrameDiff
 from guide.eye.screen.frame import Image, RingBuffer
 from guide.eye.screen.main import ScreenEye, parse_args, replay
@@ -181,3 +183,73 @@ def test_args_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert args.region == (10, 20, 800, 600)
     assert args.fps == 2.0
     assert args.game == "minecraft"
+
+
+# ---- ゲームのウィンドウだけを撮る ------------------------------------------------
+
+
+class FakeFinder:
+    def __init__(self) -> None:
+        self.win: WindowInfo | None = None
+
+    def find(self) -> WindowInfo | None:
+        return self.win
+
+
+def window(**kw: object) -> WindowInfo:
+    base: dict[str, object] = {
+        "handle": 1,
+        "title": "Minecraft NeoForge* 1.21.1",
+        "left": 100,
+        "top": 50,
+        "width": 960,
+        "height": 540,
+        "foreground": True,
+        "minimized": False,
+    }
+    base.update(kw)
+    return WindowInfo(**base)  # type: ignore[arg-type]
+
+
+def test_window_capture_only_looks_at_the_game_in_front() -> None:
+    finder = FakeFinder()
+    areas: list[dict[str, int]] = []
+
+    def grab(area: dict[str, int]) -> Image:
+        areas.append(area)
+        return world("plains")
+
+    cap = WindowCapture(finder, grab)
+    assert cap.grab().size == 0  # 見つからない
+    finder.win = window(foreground=False)
+    assert cap.grab().size == 0  # ブラウザなどが手前にある
+    finder.win = window(minimized=True)
+    assert cap.grab().size == 0
+    finder.win = window()
+    assert cap.grab().shape == (540, 960, 3)
+    assert areas == [{"left": 100, "top": 50, "width": 960, "height": 540}]
+
+
+def test_window_capture_survives_a_failed_grab() -> None:
+    finder = FakeFinder()
+    finder.win = window()
+
+    def grab(area: dict[str, int]) -> Image:
+        raise RuntimeError("BitBlt: timeout")
+
+    assert WindowCapture(finder, grab).grab().size == 0
+
+
+def test_eye_waits_while_there_is_nothing_to_see() -> None:
+    base = world("plains")
+    dead = death_screen(base)
+    frames = [base, NOTHING, dead, NOTHING, jitter(dead, 1)]
+    envs = run_all(make_eye(frames))
+    assert [e.payload["scene"] for e in envs] == [DEATH]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_win32_finder_returns_none_for_missing_window() -> None:
+    from guide.eye.screen.win32 import Win32WindowFinder
+
+    assert Win32WindowFinder("no-such-window-guide-test").find() is None

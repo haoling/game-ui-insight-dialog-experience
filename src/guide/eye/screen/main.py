@@ -7,7 +7,9 @@ screen.classified を神経のハブ(WS)へ送る。今は Minecraft の死亡�
 
 設定(引数か環境変数):
 - ``--game`` / GUIDE_GAME: どのゲームの検出器を使うか(今は minecraft だけ)
-- ``--monitor`` / GUIDE_SCREEN_MONITOR: 撮るモニター(1 が主モニター。0 は全部をつないだ範囲)
+- ``--window`` / GUIDE_SCREEN_WINDOW: 撮るウィンドウのタイトルの一部(既定 Minecraft。Windows)。
+  ゲームのウィンドウの中身だけを、ゲームが一番手前にあるときだけ撮る。空にすると画面全体を撮る
+- ``--monitor`` / GUIDE_SCREEN_MONITOR: ``--window`` を空にしたときに撮るモニター(1 が主モニター)
 - ``--region`` / GUIDE_SCREEN_REGION: モニターの一部だけ撮る ``x,y,幅,高さ``
 - ``--fps`` / GUIDE_SCREEN_FPS: 1秒に何枚撮るか(既定 4)
 - ``--hub`` / GUIDE_HUB_URL、``--session`` / GUIDE_SESSION: ログの目と同じ
@@ -101,6 +103,8 @@ class ScreenEye:
         image = self.capture.grab()
         if image is None:
             return None
+        if image.size == 0:
+            return []  # 今は見るものが無い(ゲームが裏にいるなど)
         frame = self.ring.add(self.now(), image)
         self.frames += 1
         change = self.diff.update(image)
@@ -215,9 +219,7 @@ def replay(paths: list[Path], detectors: Sequence[Detector]) -> list[dict[str, A
 async def run(args: argparse.Namespace, capture: Capture | None = None) -> None:
     detectors = detectors_for(args.game)
     if capture is None:
-        from guide.eye.screen.capture import MssCapture
-
-        capture = MssCapture(monitor=args.monitor, region=args.region)
+        capture = make_capture(args)
     source = source_for(COMPONENT)
     eye = ScreenEye(
         capture,
@@ -239,11 +241,11 @@ async def run(args: argparse.Namespace, capture: Capture | None = None) -> None:
             if envs is None:
                 break
             for env in envs:
-                log.info(
-                    "%s (%.2f) %s", env.payload["scene"], env.payload["confidence"], env.payload
-                )
+                p = env.payload
+                log.info("%s (%.2f) roi=%s", p["scene"], p["confidence"], p.get("roi"))
                 if args.dry_run:
-                    print(json.dumps(env.payload, ensure_ascii=False), flush=True)
+                    shown = {k: v for k, v in env.payload.items() if k != "image"}
+                    print(json.dumps(shown, ensure_ascii=False), flush=True)
                 else:
                     put_dropping_oldest(queue, env)
             if started - last_report >= 60:
@@ -260,6 +262,24 @@ async def run(args: argparse.Namespace, capture: Capture | None = None) -> None:
                 await sender
 
 
+def make_capture(args: argparse.Namespace) -> Capture:
+    """既定はゲームのウィンドウだけを撮る(Windows)。
+
+    --window を空にするか --region を指定したら、モニターを撮る。
+    """
+    from guide.eye.screen.capture import MssCapture, WindowCapture, mss_grabber
+
+    if args.window and sys.platform == "win32" and args.region is None:
+        from guide.eye.screen.win32 import Win32WindowFinder
+
+        grab, close = mss_grabber()
+        cap = WindowCapture(Win32WindowFinder(args.window), grab)
+        cap.close = close  # type: ignore[method-assign]
+        log.info("watching the window whose title contains %r", args.window)
+        return cap
+    return MssCapture(monitor=args.monitor, region=args.region)
+
+
 def _region(text: str) -> tuple[int, int, int, int]:
     parts = [int(p) for p in text.replace(" ", "").split(",")]
     if len(parts) != 4:
@@ -271,6 +291,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     env = os.environ.get
     p = argparse.ArgumentParser(prog="guide-eye-screen", description="画面を見て神経へ送る目")
     p.add_argument("--game", default=env("GUIDE_GAME", "minecraft"))
+    p.add_argument("--window", default=env("GUIDE_SCREEN_WINDOW", "Minecraft"))
     p.add_argument("--monitor", type=int, default=int(env("GUIDE_SCREEN_MONITOR", "1")))
     region = env("GUIDE_SCREEN_REGION")
     p.add_argument("--region", type=_region, default=_region(region) if region else None)
