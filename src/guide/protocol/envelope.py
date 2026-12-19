@@ -43,6 +43,8 @@ EventType = Literal[
     "plugin.hello",
     "tool.call",
     "tool.result",
+    "watch.changed",
+    "watch.fired",
 ]
 
 EVENT_TYPES: frozenset[str] = frozenset(get_args(EventType))

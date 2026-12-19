@@ -20,7 +20,7 @@ from guide.games import declared, rules_for, same_game
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
-from guide.hub.plugins import PluginInfo, component_of
+from guide.hub.plugins import PluginInfo, ToolSpec, component_of
 from guide.observe import (
     Asker,
     Budget,
@@ -63,6 +63,8 @@ from guide.turn import (
     WaitGather,
     step,
 )
+from guide.watch import TOOLS as WATCH_TOOLS
+from guide.watch import UNWATCH, WATCH, Watch, WatchError, current_values
 
 log = logging.getLogger(__name__)
 
@@ -130,6 +132,10 @@ def to_input(env: Envelope, now: float) -> Input | None:
             return GameEvent(kind="screen", now=now, data=data)
         case "turn.gather":
             return GatherDue()
+        case "watch.fired":
+            # 頼まれた見張りが満たされた。プレイヤーに約束したことなので必ず伝える(promised)
+            data = {k: p.get(k) for k in ("watch_id", "asked", "condition", "values", "repeat")}
+            return GameEvent(kind="watch", now=now, data={**data, "promised": True})
         case "screen.classified":
             return ScreenClassified(
                 scene=str(p.get("scene", "")),
@@ -147,6 +153,12 @@ def plugin_window(plugin: PluginInfo) -> dict[str, Any]:
         "title": plugin.eye or plugin.name,
         "process": plugin.component,
     }
+
+
+BUILTIN_TOOLS = tuple(
+    ToolSpec(str(t["name"]), str(t["description"]), dict(t["parameters"])) for t in WATCH_TOOLS
+)
+"""神経が自分で持つツール(見張り)。"""
 
 
 _OWN_FACTS = frozenset({"foreground", "foreground_game", "observed", "sensed"})
@@ -284,6 +296,7 @@ class Session:
     async def handle(self, env: Envelope) -> None:
         try:
             await self._handle(env)
+            await self._check_watches(env)
         finally:
             self._flush()
 
@@ -543,7 +556,9 @@ class Session:
         self._keep_image(env)
         if self.observer is not None:
             group = w.get("group")
-            self.observer.offer(env, group, self.hints_for(group, env), self._question(env))
+            self.observer.offer(
+                env, group, self.hints_for(group, env), self._question(env), self._screen_watches()
+            )
 
     def _plugin_frame(self, env: Envelope, plugin: PluginInfo) -> None:
         """プラグインの目(PC以外の画面など)のフレーム。
@@ -556,7 +571,9 @@ class Session:
         window = plugin_window(plugin)
         framed = env.model_copy(update={"payload": {**env.payload, "window": window}})
         group = plugin.game_name or plugin.eye
-        self.observer.offer(framed, group, self.hints_for(group, env), self._question(env))
+        self.observer.offer(
+            framed, group, self.hints_for(group, env), self._question(env), self._screen_watches()
+        )
 
     def _question(self, frame: Envelope) -> str | None:
         """頭の read_screen に答えて撮られたフレームなら、その質問。"""
@@ -599,6 +616,7 @@ class Session:
                 return False  # 見ているあいだにプラグインが切れた
         elif w is None or w["key"] != key or not w["allow"]:
             return False  # 見ているあいだに別のウィンドウに変わった
+        await self._check_screen_watches(env)
         summary = str(p.get("summary") or "")
         # 頼まれて見たものは、変化が無くても頭に渡す。頭の read_screen の分は答えを結果で渡した
         notable = bool(p.get("notable")) or (p.get("reason") == MANUAL and read is None)
@@ -718,6 +736,9 @@ class Session:
         if name == READ_SCREEN:
             await self._read_screen(owner, req)
             return
+        if name in (WATCH, UNWATCH):
+            await self._watch_tool(req)
+            return
         if owner is not None and await self.hub.send_to(owner, req):
             return
         self.hub.emit(
@@ -785,6 +806,84 @@ class Session:
             )
         )
 
+    # ---- 見張り ----------------------------------------------------------
+
+    def tools(self) -> list[ToolSpec]:
+        """頭に見せるツール。神経が持つ見張りのツールと、プラグインが名乗ったツール。"""
+        own = {t.name for t in BUILTIN_TOOLS}
+        return [*BUILTIN_TOOLS, *(t for t in self.hub.plugins.tools() if t.name not in own)]
+
+    def _screen_watches(self) -> list[dict[str, str]]:
+        """観察係に画面で確かめてもらう見張り。"""
+        return [{"id": w.id, "screen": w.screen or ""} for w in self.store.watches.screens()]
+
+    async def _watch_tool(self, req: Envelope) -> None:
+        """頭の watch / unwatch。登録できたら watch.changed を記録するだけで頭は呼ばない
+        (次の呼び出しから「見張り中」に出る)。できなかったときだけ tool.result で理由を返す。"""
+        name = str(req.payload["name"])
+        args = cast(dict[str, Any], req.payload["arguments"])
+        watches = self.store.watches
+        try:
+            if name == WATCH:
+                w, now_true = watches.add(args, self.store.facts, req.ts)
+                if w.screen is not None and self.observer is None:
+                    watches.remove(w.id)
+                    raise WatchError(
+                        "画面を見る係(観察係)が設定されていないので、screen の見張りはできない"
+                    )
+                payload: dict[str, Any] = {"action": "added", "watch": w.to_json(), "now": now_true}
+                if w.when:
+                    payload["values"] = current_values(w, self.store.facts)
+            else:
+                wid = str(args.get("id") or "")
+                gone = watches.remove(wid)
+                if gone is None:
+                    raise WatchError(f"見張り {wid!r} は無い")
+                payload = {"action": "removed", "watch": gone.to_json()}
+        except WatchError as e:
+            await self.hub.publish(
+                req.child(
+                    "tool.result",
+                    NERVE_SOURCE,
+                    correlation_id=req.id,
+                    payload={"name": name, "ok": False, "error": str(e)},
+                )
+            )
+            return
+        self._dirty = True
+        await self.hub.publish(req.child("watch.changed", NERVE_SOURCE, payload=payload))
+        self._emit_turn(self.state.phase, req, [])
+
+    async def _check_watches(self, cause: Envelope) -> None:
+        """値の見張りを確かめる。状態ストアが変わったかどうかに関わらず毎回(安い)。"""
+        if not self.store.watches.items:
+            return
+        await self._fire(cause, self.store.watches.check_values(self.store.facts, cause.ts))
+
+    async def _check_screen_watches(self, observed: Envelope) -> None:
+        p = observed.payload
+        asked = [str(i) for i in cast(list[Any], p.get("watches") or [])]
+        if not asked:
+            return
+        hits = [str(i) for i in cast(list[Any], p.get("watch_hits") or [])]
+        await self._fire(observed, self.store.watches.check_screen(asked, hits, observed.ts))
+
+    async def _fire(self, cause: Envelope, fired: list[Watch]) -> None:
+        if not fired:
+            return
+        self._dirty = True
+        for w in fired:
+            payload: dict[str, Any] = {
+                "watch_id": w.id,
+                "asked": w.text,
+                "condition": w.condition,
+                "repeat": w.repeat,
+            }
+            if w.when:
+                payload["values"] = current_values(w, self.store.facts)
+            log.info("watch %s fired: %s (%s)", w.id, w.text, w.condition)
+            await self.hub.publish(cause.child("watch.fired", NERVE_SOURCE, payload=payload))
+
     async def _gather_later(self, cause: Envelope, seconds: float) -> None:
         """少し待って、同じ頃に来たイベントをまとめて頭に渡す合図を受信箱に戻す(記録にも残る)。"""
         await asyncio.sleep(seconds)
@@ -799,7 +898,7 @@ class Session:
         if cmd.trigger == "utterance" and cmd.utterance:
             self.store.remember("player", cmd.utterance)
             self._dirty = True
-        messages = build_messages(self.layers, self.store, cmd, self.hub.plugins.tools())
+        messages = build_messages(self.layers, self.store, cmd, self.tools())
         now = self.clock()
         fresh = [
             (why, img) for t, why, img in self._head_images if now - t <= HEAD_IMAGE_MAX_AGE_SEC

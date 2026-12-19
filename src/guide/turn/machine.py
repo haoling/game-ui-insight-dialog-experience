@@ -11,6 +11,8 @@
 - 発話開始(PTT押下やVADの検出)はどの状態でも最優先
 - 待機中に来たゲームのイベントは、少し(TurnConfig.gather_sec)待って同じ頃に来た分とまとめ、
   頭の呼び出し1回にする(Modの「死亡」と観察係の「死亡画面」で2回話さないため)
+- プレイヤーに頼まれた見張り(promised)のイベントは、待機中でなくても捨てずに取っておき、
+  次に頭を呼ぶときに必ず渡す。自分から話す間隔(proactive_cooldown_sec)も待たない
 """
 
 from __future__ import annotations
@@ -225,6 +227,9 @@ def step(state: TurnState, inp: Input) -> tuple[TurnState, list[Command]]:
         if state.phase is Phase.IDLE and state.gathering:
             return _invoke(state, "event", None)
         return state, []
+    if isinstance(inp, GameEvent) and inp.data.get("promised") and state.phase is not Phase.IDLE:
+        # 話している・考えているあいだに満たされた見張り。待機に戻ったら(または次の呼び出しで)渡す
+        return replace(state, gathering=(*state.gathering, inp)), []
 
     match state.phase:
         case Phase.IDLE:
@@ -312,11 +317,12 @@ def _maybe_proactive(state: TurnState, ev: GameEvent) -> tuple[TurnState, list[C
     cfg = state.config
     if state.gathering:
         # まとめて待っているあいだに来た分。待ち時間はのばさない
-        if len(state.gathering) >= cfg.gather_limit:
+        if len(state.gathering) >= cfg.gather_limit and not ev.data.get("promised"):
             return state, []
         return replace(state, gathering=(*state.gathering, ev)), []
     last = state.last_proactive_at
-    requested = bool(ev.data.get("requested"))  # プレイヤーが「見て」と頼んだ。話しかけと同じ扱い
+    # プレイヤーが「見て」と頼んだ / 頼まれた見張りが満たされた。話しかけと同じ扱い
+    requested = bool(ev.data.get("requested") or ev.data.get("promised"))
     if not requested and last is not None and ev.now - last < cfg.proactive_cooldown_sec:
         return state, []
     state = replace(state, last_proactive_at=ev.now, gathering=(ev,))

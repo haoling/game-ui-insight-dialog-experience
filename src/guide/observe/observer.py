@@ -38,6 +38,7 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "details": {"type": "object"},
         "answer": {"type": "string"},
         "show_head_reason": {"type": "string"},
+        "watch_hits": {"type": "array", "items": {"type": "string"}},
     },
     "required": ["activity", "game", "playing", "summary", "notable"],
     "additionalProperties": False,
@@ -68,6 +69,9 @@ OBSERVER_PROMPT = """\
   読めない・写っていないなら、そう答える。この画像だけを見て答え、前の観察の内容で埋めない
 - チャット欄の「[GUIDE] …」「[あなた → GUIDE] …」は、プレイヤーと相棒(このシステム)の会話。
   ゲームの出来事として扱わない
+- 「見張り」があれば、プレイヤーが相棒に「こうなったら教えて」と頼んだ条件。今回の画像で
+  その条件が満たされているものの id を watch_hits に入れる。画像ではっきり分かるときだけ入れ、
+  分からない・満たしていないなら入れない。前回の画像だけに出ていたものは入れない
 
 JSONで答える:
 {"activity": "いま何をしているか(一文)",
@@ -79,7 +83,8 @@ JSONで答える:
    前回の画像にもすでに出ていた出来事(同じ死亡画面、同じ通知)は、もう伝えたので false
  "details": {読めた文字や数値},
  "answer": "相棒からの質問への答え(質問が無ければ省く)",
- "show_head_reason": ふだんは空文字 ""。}
+ "show_head_reason": ふだんは空文字 "",
+ "watch_hits": ["今回の画像で満たされている見張りの id"](見張りが無ければ省く)}
 
 show_head_reason について: 相棒は画像を見ずにあなたの文だけを読む。
 画像を相棒にも見せるのは高くつくので、ほとんどの観察では空文字にする。次の両方に当てはまるときだけ、見せる理由を一文で書く。
@@ -114,6 +119,7 @@ def parse_observation(text: str) -> dict[str, Any]:
     d: dict[str, Any] = dict(data)  # pyright: ignore[reportUnknownArgumentType]
     game = d.get("game")
     details = d.get("details")
+    hits = d.get("watch_hits")
     return {
         "activity": str(d.get("activity") or ""),
         "game": str(game) if game else None,
@@ -125,6 +131,7 @@ def parse_observation(text: str) -> dict[str, Any]:
         # 理由を書かせる。「見せる?」と真偽だけ聞くと、ほとんど true と答えるモデルがあった
         "show_head": bool(d.get("notable")) and bool(str(d.get("show_head_reason") or "").strip()),
         "show_head_reason": str(d.get("show_head_reason") or ""),
+        "watch_hits": [str(x) for x in cast(list[Any], hits)] if isinstance(hits, list) else [],
     }
 
 
@@ -195,6 +202,8 @@ class Observer:
         """待っているフレームの id → Modやログが読んだ値(観察係に添える)。"""
         self._questions: dict[str, str] = {}
         """待っているフレームの id → 頭の read_screen の質問。"""
+        self._watches: dict[str, list[dict[str, str]]] = {}
+        """待っているフレームの id → 画面で確かめる見張り(id と条件)。"""
         self._closed = False
 
     def memory(self, app: str) -> AppMemory:
@@ -221,6 +230,7 @@ class Observer:
         game: str | None = None,
         hints: dict[str, Any] | None = None,
         question: str | None = None,
+        watches: list[dict[str, str]] | None = None,
     ) -> None:
         """フレームを渡す。game はどのゲームの記憶で見比べるか(無ければプロセス名)。
 
@@ -233,11 +243,14 @@ class Observer:
             self._hints[env.id] = hints
         if question is not None:
             self._questions[env.id] = question
+        if watches:
+            self._watches[env.id] = list(watches)
         if len(self._groups) > 64:  # 見ずに捨てたフレームの分を掃除する
             keep = {e.id for e in (self.pending, env) if e is not None}
             self._groups = {k: v for k, v in self._groups.items() if k in keep}
             self._hints = {k: v for k, v in self._hints.items() if k in keep}
             self._questions = {k: v for k, v in self._questions.items() if k in keep}
+            self._watches = {k: v for k, v in self._watches.items() if k in keep}
         if key != self._window:
             # 別のウィンドウに変わった。前のウィンドウの待ちは捨てる(ゲームの記憶は残す)
             self._window = key
@@ -328,6 +341,10 @@ class Observer:
         question = self._questions.get(env.id)
         if question is not None:
             lines.append(f"相棒からの質問: {question or '(質問なし。いまの画面を詳しく)'}")
+        watches = self._watches.get(env.id)
+        if watches:
+            lines.append("見張り(満たされていれば id を watch_hits に入れる):")
+            lines += [f"- {w['id']}: {w['screen']}" for w in watches]
         return "\n".join(lines)
 
     async def _observe(self, env: Envelope) -> None:
@@ -345,6 +362,9 @@ class Observer:
         if env.id in self._questions:
             out["question"] = self._questions[env.id]
             out["requested_by"] = env.correlation_id  # 頭の read_screen(tool.call)の id
+        watches = self._watches.get(env.id) or []
+        if watches:
+            out["watches"] = [w["id"] for w in watches]
         try:
             log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
             c = await asyncio.wait_for(
@@ -355,6 +375,8 @@ class Observer:
             out["cost"] = self.budget.spend(cost)
             out["cost_known"] = cost is not None
             obs = parse_observation(c.text)
+            asked = {w["id"] for w in watches}
+            obs["watch_hits"] = [h for h in obs["watch_hits"] if h in asked]
             out |= {"ok": True, **obs}
             log.info("observer: %s / %s", obs["activity"], obs["summary"])
             mem = self.memory(self._group(env))
@@ -375,6 +397,7 @@ class Observer:
         self._groups.pop(env.id, None)
         self._hints.pop(env.id, None)
         self._questions.pop(env.id, None)
+        self._watches.pop(env.id, None)
         await self._publish(
             env.child("screen.observed", OBSERVER_SOURCE, correlation_id=env.id, payload=out)
         )

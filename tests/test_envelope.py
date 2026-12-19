@@ -12,8 +12,8 @@ def make(**kw: object) -> Envelope:
     return Envelope.model_validate(base)
 
 
-def test_event_types_are_28() -> None:
-    assert len(EVENT_TYPES) == 28
+def test_event_types_are_30() -> None:
+    assert len(EVENT_TYPES) == 30
 
 
 def test_defaults_are_filled() -> None:
