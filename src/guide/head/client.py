@@ -142,7 +142,11 @@ class OpenAICompatHead:
         usage: dict[str, Any] = {}
         ok = False
         try:
-            res = await self._client.post(self._url, headers=self._headers(), json=body)
+            try:
+                res = await self._client.post(self._url, headers=self._headers(), json=body)
+            except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ConnectError):
+                # 使い回した接続が向こうで切られていることがある(実機で ReadError)。1回だけやり直す
+                res = await self._client.post(self._url, headers=self._headers(), json=body)
             if res.status_code >= 400:
                 raise HeadError(f"HTTP {res.status_code}: {res.text[:500]}")
             data = res.json()

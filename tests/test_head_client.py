@@ -86,3 +86,19 @@ async def test_fake_head_scripted_then_default() -> None:
     assert first.text == "壊れた"
     second = await head.complete([{"role": "user", "content": "プレイヤーに話しかけられた: やあ"}])
     assert json.loads(second.text)["message"] == "「やあ」って言ったね。"
+
+
+async def test_openai_compat_retries_once_when_the_connection_was_dropped() -> None:
+    calls = 0
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ReadError("", request=req)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    head = OpenAICompatHead(base_url="http://x", api_key=None, model="m", client=client)
+    assert (await head.complete([])).text == "{}"
+    assert calls == 2

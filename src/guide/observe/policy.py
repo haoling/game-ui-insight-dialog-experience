@@ -249,7 +249,11 @@ class CapturePolicy:
         if key in self._memory:
             return self._memory[key]
         if self.db is not None and (row := self.db.capture_decision(key)) is not None:
-            d = Decision(row[0], row[1], "memory", row[3])
+            allow, reason, _, game = row
+            if allow and game is None and self.model is not None:
+                # ゲーム名を覚える前の古い記録。名前を付けてもらうため聞き直す
+                return None
+            d = Decision(allow, reason, "memory", game or None)
             self._memory[key] = d
             return d
         return None

@@ -7,7 +7,7 @@ import json
 import pytest
 
 from guide.head.client import Completion
-from guide.observe import Budget, CapturePolicy, Observer, parse_observation, window_key
+from guide.observe import Budget, CapturePolicy, Decision, Observer, parse_observation, window_key
 from guide.observe.config import observe_from_env
 from guide.protocol import Envelope
 from guide.statedb import StateDB
@@ -349,3 +349,18 @@ def test_old_database_gets_the_game_column(tmp_path) -> None:
     con.close()
     db = StateDB(path)
     assert db.capture_decision("a|b") == (True, "r", "model", None)
+    w = {"title": "b", "process": "a"}  # window_key == "a|b"
+    assert window_key(w) == "a|b"
+    # 名前を覚える前に「撮る」と決めた窓は、システムモデルがいればゲーム名を聞き直す
+    assert CapturePolicy(db=db, model=FakeAsker()).decide(w).allow is None
+    assert CapturePolicy(db=db).decide(w) == Decision(True, "r", "memory", None)
+
+
+async def test_window_that_is_not_a_game_is_not_asked_again(tmp_path) -> None:
+    db = StateDB(tmp_path / "g.db")
+    model = FakeAsker([json.dumps({"allow": True, "reason": "画像ビューア", "game": None})])
+    w = {"title": "写真", "process": "photos.exe"}
+    await CapturePolicy(db=db, model=model).ask(w)
+    d = CapturePolicy(db=db, model=FakeAsker()).decide(w)
+    assert d.allow is True and d.game is None and d.by == "memory"
+    assert db.capture_games() == []

@@ -136,7 +136,7 @@ class StateDB:
 
     def capture_games(self) -> list[str]:
         rows = self._conn.execute(
-            "SELECT DISTINCT game FROM capture_policy WHERE game IS NOT NULL"
+            "SELECT DISTINCT game FROM capture_policy WHERE game IS NOT NULL AND game != ''"
         ).fetchall()
         return [str(r["game"]) for r in rows]
 
@@ -146,7 +146,8 @@ class StateDB:
         self._conn.execute(
             "INSERT OR REPLACE INTO capture_policy"
             " (key, allow, reason, decided_by, updated_at, game) VALUES (?, ?, ?, ?, ?, ?)",
-            (key, int(allow), reason, decided_by, datetime.now(UTC).isoformat(), game),
+            # ゲームではない画面は '' で覚える(NULL はゲーム名を覚える前の古い記録)
+            (key, int(allow), reason, decided_by, datetime.now(UTC).isoformat(), game or ""),
         )
         self._conn.commit()
 
