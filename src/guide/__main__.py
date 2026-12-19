@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +26,24 @@ from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
 from guide.session import SessionManager
 from guide.statedb import StateDB
+
+
+class QuickExitServer(uvicorn.Server):
+    """止めるときに接続の切断やWSハンドラの終了を待たない uvicorn。
+
+    神経は通信の途中で切れても困るものがない(状態ストアは書くたびにコミット、記録は行単位)。
+    標準の uvicorn は接続が閉じきるまで待つため、Windows ではダッシュボードの WS などで
+    Ctrl+C が固まったり数秒待たされたりする。ここでは残っている処理をすぐ打ち切り、
+    lifespan の後始末(セッションを閉じる)と DB・記録ファイルのクローズだけを確実に行う。
+    """
+
+    async def _wait_tasks_to_complete(self) -> None:
+        tasks = list(self.server_state.tasks)
+        for t in tasks:
+            t.cancel()
+        # 打ち切った処理の finally(ハブからの切り離しなど)だけは走らせる
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1)
 
 
 def _read(name: str, default: str = "") -> str:
@@ -57,8 +77,7 @@ def main() -> None:
     )
     app = create_app(hub, debug=debug, sessions=sessions)
     try:
-        # 何かが切断に気づかず残っても、Ctrl+C から数秒で必ず止まるようにする
-        uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=5)
+        QuickExitServer(uvicorn.Config(app, host=host, port=port)).run()
     finally:
         db.close()
         if recorder is not None:

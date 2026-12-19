@@ -105,3 +105,35 @@ def test_shutdown_with_dashboard_open() -> None:
         srv.should_exit = True
         th.join(timeout=5)
         assert not th.is_alive(), "server hung waiting for the observer task"
+
+
+def test_quick_exit_server_does_not_wait_for_stuck_handlers() -> None:
+    """切断に気づかないハンドラが残っていても、神経はすぐ止まる。"""
+    from fastapi import FastAPI, WebSocket
+
+    from guide.__main__ import QuickExitServer
+
+    app = FastAPI()
+
+    @app.websocket("/stuck")
+    async def stuck(websocket: WebSocket) -> None:  # pyright: ignore[reportUnusedFunction]
+        await websocket.accept()
+        await websocket.send_text("hi")
+        await asyncio.Event().wait()
+
+    port = _free_port()
+    srv = QuickExitServer(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="critical"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    deadline = time.monotonic() + 10
+    while not srv.started:
+        if time.monotonic() > deadline:
+            raise RuntimeError("server did not start")
+        time.sleep(0.05)
+    with connect(f"ws://127.0.0.1:{port}/stuck") as ws:
+        assert ws.recv(timeout=5) == "hi"
+        start = time.monotonic()
+        srv.should_exit = True
+        th.join(timeout=5)
+        assert not th.is_alive()
+        assert time.monotonic() - start < 3
