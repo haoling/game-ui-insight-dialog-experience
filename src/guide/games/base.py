@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Any, Protocol
+from dataclasses import dataclass, field, replace
+from typing import Any, Protocol, cast
 
 from guide.state import StateStore
 
@@ -38,9 +38,38 @@ class GenericRules:
 
     def reduce(self, store: StateStore, payload: dict[str, Any]) -> Reduced:
         kind = str(payload.get("kind", "log"))
+        if kind == "look.request":
+            # 「見て」の合図。観察の結果のほうを出来事に残す
+            return Reduced(quiet=True, summary=kind)
         return Reduced(
             notable=bool(payload.get("notable", False)), summary=str(payload.get("text") or kind)
         )
+
+
+def declared(reduced: Reduced, payload: dict[str, Any]) -> Reduced:
+    """感覚器が封筒に書いた申告(notable・quiet・state・text)を、規則の結果に重ねる。
+
+    申告があればそちらが勝つ。規則を持たないゲームは申告だけで状態ストアに入る(docs/plugins.md)。
+    """
+    out = reduced
+    state = payload.get("state")
+    if isinstance(state, dict) and state:
+        update = dict(out.update)
+        old = update.get("facts")
+        facts = dict(cast(dict[str, Any], old)) if isinstance(old, dict) else {}
+        facts.update({str(k): v for k, v in cast(dict[Any, Any], state).items()})
+        update["facts"] = facts
+        out = replace(out, update=update)
+    if "quiet" in payload:
+        out = replace(out, quiet=bool(payload["quiet"]))
+    if "notable" in payload:
+        out = replace(out, notable=bool(payload["notable"]))
+    if out.quiet:
+        out = replace(out, notable=False)
+    text = payload.get("text")
+    if isinstance(text, str) and text:
+        out = replace(out, summary=text)
+    return out
 
 
 def rules_for(game: str | None) -> GameRules:

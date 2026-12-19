@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from guide.hub.plugins import PluginInfo, PluginRegistry, component_of
 from guide.hub.recorder import JsonlRecorder
 from guide.protocol import Envelope
 
@@ -27,6 +28,8 @@ class Hub:
         self._dedupe_window = dedupe_window
         self._clients: dict[str, Sender] = {}
         self._taps: list[Tap] = []
+        self.plugins = PluginRegistry()
+        """つながっているプラグインの名乗り(plugin.hello)。"""
 
     def add_tap(self, tap: Tap) -> None:
         self._taps.append(tap)
@@ -49,6 +52,8 @@ class Hub:
     def disconnect(self, component: str) -> None:
         if self._clients.pop(component, None) is not None:
             self._emit({"kind": "component", "component": component, "status": "disconnected"})
+        if self.plugins.forget(component) is not None:
+            self._emit({"kind": "plugin", "component": component, "status": "gone"})
 
     @property
     def components(self) -> frozenset[str]:
@@ -77,6 +82,11 @@ class Hub:
             self._seen.popitem(last=False)
         self._record(env)
         self._emit({"kind": "envelope", "dir": "in", "envelope": _dump(env)})
+        if env.type == "plugin.hello":
+            # 記録の再生でも台帳が埋まるよう、WSではなくここで覚える
+            info = PluginInfo.from_hello(component_of(env.source), env.payload)
+            self.plugins.register(info)
+            self._emit({"kind": "plugin", "status": "hello", "plugin": info.to_json()})
         for prefix, handler in list(self._handlers):
             if _matches(prefix, env.type):
                 await handler(env)

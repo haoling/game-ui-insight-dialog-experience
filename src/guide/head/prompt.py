@@ -9,12 +9,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
 from typing import Any, cast
 
 from guide.games import same_game
+from guide.hub.plugins import ToolSpec
 from guide.state import StateStore
 from guide.turn import InvokeHead
 
@@ -38,9 +40,35 @@ class PromptLayers:
     character: str = DEFAULT_CHARACTER
     advanced: str = ""
 
-    def system_text(self) -> str:
-        parts = [CORE_LAYER, self.game_profile, self.character, self.advanced, OUTPUT_LAYER]
+    def system_text(self, tools: Sequence[ToolSpec] = ()) -> str:
+        parts = [
+            CORE_LAYER,
+            self.game_profile,
+            self.character,
+            self.advanced,
+            tools_text(tools),
+            OUTPUT_LAYER,
+        ]
         return "\n\n".join(p.strip() for p in parts if p.strip())
+
+
+def tools_text(tools: Sequence[ToolSpec]) -> str:
+    """つながっているプラグインが名乗ったツールの一覧。無ければ空。
+
+    つないだり切ったりしないかぎり同じ文面なので、システムプロンプト側に置く(キャッシュに乗る)。
+    """
+    if not tools:
+        return ""
+    lines = [
+        "# 使えるツール(プラグイン)",
+        '使うときは tool_calls に {"name": "ツール名", "arguments": {...}} を入れる。'
+        "結果は待たずに会話を続け、あとのターンの「届いた結果」で受け取る。"
+        "同じツールを結果が届く前にくり返し呼ばない。",
+    ]
+    for t in sorted(tools, key=lambda t: t.name):
+        params = json.dumps(t.parameters, ensure_ascii=False, sort_keys=True)
+        lines.append(f"- {t.name}: {t.description} 引数(JSON Schema): {params}")
+    return "\n".join(lines)
 
 
 EVENTS_SHOWN = 15
@@ -156,10 +184,13 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
 
 
 def build_messages(
-    layers: PromptLayers, store: StateStore, cmd: InvokeHead
+    layers: PromptLayers,
+    store: StateStore,
+    cmd: InvokeHead,
+    tools: Sequence[ToolSpec] = (),
 ) -> list[dict[str, str]]:
     """OpenAI互換の chat.completions に渡す messages を作る。"""
     return [
-        {"role": "system", "content": layers.system_text()},
+        {"role": "system", "content": layers.system_text(tools)},
         {"role": "user", "content": situation_text(store, cmd)},
     ]

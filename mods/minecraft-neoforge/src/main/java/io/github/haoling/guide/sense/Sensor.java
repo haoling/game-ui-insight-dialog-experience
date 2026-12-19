@@ -85,7 +85,11 @@ final class Sensor {
         source = "mod@" + Envelope.sanitizeHost(host);
         if (Config.SEND_TO_HUB.get()) {
             try {
-                hub = new HubClient(URI.create(Config.HUB_URL.get()), log, this::onHubEnvelope);
+                String helloSource = source;
+                String helloSession = sessionId;
+                hub = new HubClient(URI.create(Config.HUB_URL.get()), log,
+                        () -> Envelope.pluginHello(Instant.now(), helloSource, helloSession, modVersion()).toString(),
+                        this::onHubEnvelope);
             } catch (IllegalArgumentException e) {
                 log.error("[guide_sense] bad hub url {}", Config.HUB_URL.get(), e);
             }
@@ -99,6 +103,12 @@ final class Sensor {
         }
         chatPrefix = Config.CHAT_PREFIX.get();
         lastBrief = "";
+    }
+
+    private static String modVersion() {
+        return ModList.get().getModContainerById(GuideSense.MODID)
+                .map(c -> c.getModInfo().getVersion().toString())
+                .orElse("");
     }
 
     private void close() {

@@ -15,10 +15,11 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any, cast
 
-from guide.games import rules_for, same_game
+from guide.games import declared, rules_for, same_game
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
+from guide.hub.plugins import PluginInfo, component_of
 from guide.observe import (
     Asker,
     Budget,
@@ -74,6 +75,8 @@ LOOK_REQUEST = "look.request"
 """「今の画面を見て」の game.log の kind。"""
 MANUAL = "manual"
 """頼まれて撮ったフレームの reason。"""
+PLUGIN_WINDOW = "plugin:"
+"""プラグインの目のフレームに付ける window.key の頭。"""
 HINT_EVENTS = 5
 HINT_EVENTS_WITHIN_SEC = 120.0
 """観察係に添える、Modやログの最近の出来事(何件、何秒前まで)。"""
@@ -104,6 +107,8 @@ def to_input(env: Envelope, now: float) -> Input | None:
             )
         case "read.result":
             return ResultArrived(correlation_id=env.correlation_id or env.id, data=dict(p))
+        case "tool.result":
+            return ResultArrived(correlation_id=env.correlation_id or env.id, data=dict(p))
         case "game.log":
             return GameEvent(kind=str(p.get("kind", "log")), now=now, data=dict(p))
         case "screen.observed":
@@ -122,6 +127,15 @@ def to_input(env: Envelope, now: float) -> Input | None:
             )
         case _:
             return None
+
+
+def plugin_window(plugin: PluginInfo) -> dict[str, Any]:
+    """プラグインの目を、観察係から見て1つのウィンドウのように見せる。"""
+    return {
+        "key": PLUGIN_WINDOW + plugin.component,
+        "title": plugin.eye or plugin.name,
+        "process": plugin.component,
+    }
 
 
 _OWN_FACTS = frozenset({"foreground", "foreground_game", "observed", "sensed"})
@@ -190,6 +204,8 @@ class Session:
         self.observer_hints = observer_hints
         """観察係にModやログの値を見せるか。観察係だけの精度を測るときは切る。"""
         self._timers: set[asyncio.Task[None]] = set()
+        self.game_names: dict[str, str] = {}
+        """プラグインが名乗ったゲームIDと人向けの名前。プラグインが切れても名前を変えないよう覚えておく。"""
 
     # ---- 起動と停止 ------------------------------------------------------
 
@@ -286,13 +302,13 @@ class Session:
         """
         game_id = env.game or self.store.game
         rules = rules_for(game_id)
-        name = rules.display_name or game_id or "game"
+        name = rules.display_name or self._game_name(game_id) or game_id or "game"
         self.policy.sensed_games.add(name)
         sensed = dict(cast(dict[str, Any], self.store.facts.get("sensed") or {}))
         own = dict(cast(dict[str, Any], sensed.get(name) or {}))
         # 規則にはこのゲームの分の facts だけを見せる(進捗は共通)
         view = StateStore(game=game_id, facts=own, progress=self.store.progress)
-        reduced = rules.reduce(view, env.payload)
+        reduced = declared(rules.reduce(view, env.payload), env.payload)
         update = dict(reduced.update)
         facts = update.pop("facts", None)
         if isinstance(facts, dict):
@@ -322,6 +338,19 @@ class Session:
         if not reduced.notable:
             self._emit_turn(self.state.phase, env, [])
         return reduced.notable
+
+    @property
+    def mouth(self) -> str:
+        """声に出す口。mouth を名乗った最後のプラグイン、無ければ名乗らない /ws/mouth。"""
+        return self.hub.plugins.mouth() or MOUTH
+
+    def _game_name(self, game_id: str | None) -> str | None:
+        if game_id is None:
+            return None
+        name = self.hub.plugins.game_name(game_id)
+        if name is not None:
+            self.game_names[game_id] = name
+        return self.game_names.get(game_id)
 
     def sensed_for(self, game: str | None) -> tuple[str, dict[str, Any]] | None:
         """観察係のゲーム名に当たる、Modやログが読んだ値(名前と facts)。"""
@@ -444,7 +473,12 @@ class Session:
         """プレイヤーが「今の画面を見て」と頼んだ(MinecraftのShift+スクショキーなど)。
         目にその場で1枚撮らせる。変化が無くても撮り、観察係は最優先で見て、結果を必ず頭に渡す。"""
         req = env.child("capture.request", NERVE_SOURCE, correlation_id=env.id, payload={})
-        if not await self.hub.send_to(SCREEN_EYE, req):
+        sent = await self.hub.send_to(SCREEN_EYE, req)
+        if not sent:
+            # PCの画面の目が無ければ、プラグインの目(カメラなど)に頼む
+            for eye in self.hub.plugins.eyes():
+                sent = await self.hub.send_to(eye.component, req) or sent
+        if not sent:
             self.hub.emit(
                 {
                     "kind": "note",
@@ -454,6 +488,10 @@ class Session:
             )
 
     def _frame(self, env: Envelope) -> None:
+        plugin = self.hub.plugins.get(component_of(env.source))
+        if plugin is not None and plugin.eye is not None:
+            self._plugin_frame(env, plugin)
+            return
         w = self.window
         key = frame_window_key(env.payload)
         if w is None or not w["allow"] or w["key"] != key:
@@ -462,6 +500,18 @@ class Session:
         if self.observer is not None:
             group = w.get("group")
             self.observer.offer(env, group, self.hints_for(group, env))
+
+    def _plugin_frame(self, env: Envelope, plugin: PluginInfo) -> None:
+        """プラグインの目(PC以外の画面など)のフレーム。
+
+        つないだ時点で見せてよいと決めたものなので、手前のウィンドウの判定は通さない。
+        """
+        if self.observer is None:
+            return
+        window = plugin_window(plugin)
+        framed = env.model_copy(update={"payload": {**env.payload, "window": window}})
+        group = plugin.game_name or plugin.eye
+        self.observer.offer(framed, group, self.hints_for(group, env))
 
     async def _observed(self, env: Envelope) -> bool:
         """観察係の答えを状態ストアに当てる。頭に声をかけさせるなら True。"""
@@ -477,7 +527,10 @@ class Session:
             return False
         w = self.window
         key = frame_window_key(p)
-        if w is None or w["key"] != key or not w["allow"]:
+        if key.startswith(PLUGIN_WINDOW):
+            if self.hub.plugins.get(key.removeprefix(PLUGIN_WINDOW)) is None:
+                return False  # 見ているあいだにプラグインが切れた
+        elif w is None or w["key"] != key or not w["allow"]:
             return False  # 見ているあいだに別のウィンドウに変わった
         summary = str(p.get("summary") or "")
         # 頼まれて見たものは、変化が無くても頭に渡す
@@ -536,9 +589,16 @@ class Session:
                 play = cause.child(
                     "tts.play", NERVE_SOURCE, payload={"utterance_id": utt, "text": message}
                 )
-                delivered = await self.hub.send_to(MOUTH, play)
-                # ゲーム内のチャット欄にも出す(Modがつながっていれば。表示だけで、声は口が出す)
-                await self.hub.send_to(GAME_MOD, play, record=not delivered)
+                delivered = await self.hub.send_to(self.mouth, play)
+                # 返事を表示できるプラグイン(ゲーム内のチャット欄など)にも出す。声は口が出す
+                shown = self.hub.plugins.saying()
+                if GAME_MOD not in shown and self.hub.plugins.get(GAME_MOD) is None:
+                    shown.append(GAME_MOD)  # 名乗る前の版のMinecraft Mod
+                recorded = delivered
+                for comp in shown:
+                    if comp == self.mouth:
+                        continue
+                    recorded = await self.hub.send_to(comp, play, record=not recorded) or recorded
                 if not delivered:
                     # 口がつながっていなければ文字だけで返したことにし、すぐ再生完了にする
                     await self.hub.publish(
@@ -549,16 +609,8 @@ class Session:
                         )
                     )
             case RunTools(invocation_id=inv, tool_calls=calls):
-                # ツールはまだ無い。結果を返すと頭が呼ばれ続けかねないので、記録だけして捨てる
                 for call in calls:
-                    self.hub.emit(
-                        {
-                            "kind": "note",
-                            "session_id": self.session_id,
-                            "text": f"未知のツール呼び出しを捨てました: {call.get('name')}",
-                            "invocation_id": inv,
-                        }
-                    )
+                    await self._run_tool(inv, call, cause)
             case ApplyStateUpdate(update=update):
                 changed = self.store.apply(update)
                 if changed:
@@ -579,6 +631,35 @@ class Session:
                     ),
                 )
 
+    async def _run_tool(self, inv: int, call: dict[str, Any], cause: Envelope) -> None:
+        """ツールを名乗ったプラグインに tool.call を送る。答えは tool.result で受信箱に戻る。
+
+        持ち主のいないツールは、結果を返すと頭が呼ばれ続けかねないので、記録だけして捨てる。
+        """
+        name = str(call.get("name") or "")
+        owner = self.hub.plugins.tool_owner(name)
+        if owner is not None:
+            args = call.get("arguments")
+            req = cause.child(
+                "tool.call",
+                NERVE_SOURCE,
+                payload={
+                    "name": name,
+                    "arguments": args if isinstance(args, dict) else {},
+                    "invocation_id": inv,
+                },
+            )
+            if await self.hub.send_to(owner, req):
+                return
+        self.hub.emit(
+            {
+                "kind": "note",
+                "session_id": self.session_id,
+                "text": f"持ち主のいないツール呼び出しを捨てました: {name}",
+                "invocation_id": inv,
+            }
+        )
+
     async def _gather_later(self, cause: Envelope, seconds: float) -> None:
         """少し待って、同じ頃に来たイベントをまとめて頭に渡す合図を受信箱に戻す(記録にも残る)。"""
         await asyncio.sleep(seconds)
@@ -587,13 +668,13 @@ class Session:
         )
 
     async def _send_mouth(self, cause: Envelope, type_: EventType, payload: dict[str, Any]) -> bool:
-        return await self.hub.send_to(MOUTH, cause.child(type_, NERVE_SOURCE, payload=payload))
+        return await self.hub.send_to(self.mouth, cause.child(type_, NERVE_SOURCE, payload=payload))
 
     async def _invoke_head(self, cmd: InvokeHead, cause: Envelope) -> None:
         if cmd.trigger == "utterance" and cmd.utterance:
             self.store.remember("player", cmd.utterance)
             self._dirty = True
-        messages = build_messages(self.layers, self.store, cmd)
+        messages = build_messages(self.layers, self.store, cmd, self.hub.plugins.tools())
         invoke = cause.child(
             "head.invoke",
             NERVE_SOURCE,

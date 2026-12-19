@@ -40,6 +40,17 @@ class EnvelopeTest {
     }
 
     @Test
+    void pluginHelloNamesTheGameAndRoles() {
+        JsonObject env = Envelope.pluginHello(Instant.parse("2026-12-19T07:00:00Z"), "mod@gamepc", "main", "0.3.0");
+        assertEquals("plugin.hello", env.get("type").getAsString());
+        JsonObject p = env.getAsJsonObject("payload");
+        assertEquals("Minecraft", p.getAsJsonObject("game").get("name").getAsString());
+        assertEquals("minecraft", p.getAsJsonObject("game").get("id").getAsString());
+        assertTrue(p.getAsJsonObject("provides").get("sense").getAsBoolean());
+        assertTrue(p.getAsJsonObject("provides").get("say").getAsBoolean());
+    }
+
+    @Test
     void hostIsSanitizedForSource() {
         assertEquals("DESKTOP-AB12", Envelope.sanitizeHost("DESKTOP-AB12"));
         assertEquals("my-pc", Envelope.sanitizeHost("my pc"));
