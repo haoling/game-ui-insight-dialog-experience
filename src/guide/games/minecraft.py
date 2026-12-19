@@ -5,7 +5,9 @@
 
 ログから分かるのは、ログインしたユーザー名・バージョン・ワールド名・接続先サーバー・
 チャット・参加/退出・死亡・進捗(実績)まで。座標や体力、インベントリ、Mekanismの機械の
-状態はログに出ないので、必要になったら自作Modで同じ game.log の形に流す。
+状態はログに出ないので、クライアントMod(mods/minecraft-neoforge)が同じ game.log の形で送る。
+Modだけが送る kind(mod.hello / player.state / screen.open / screen.close)も
+ここで状態ストアに当てる。
 
 チャット欄の文はゲームの言語設定で変わる。英語と日本語の形だけ見分ける。それ以外の言語や
 見分けられない文は kind=system として本文だけ渡す(頭は本文を読めるので、それで足りる)。
@@ -15,10 +17,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any, cast
 
-from guide.games.base import Reduced, seconds_since
+from guide.games.base import Reduced
 from guide.state import StateStore
 
 GAME_ID = "minecraft"
@@ -162,16 +163,12 @@ def _ev(kind: str, ll: LogLine, text: str, **data: Any) -> dict[str, Any]:
 # ---- 神経側: 状態ストアへの当て方 ------------------------------------------
 
 ADVANCEMENT_KEEP = 30
-SAME_EVENT_SEC = 15.0
-"""ログと画面の両方から同じ死亡が届いたとみなす間。二重に数えず、二度話さない。"""
 NOTABLE = frozenset({"death", "advancement", "player.joined"})
 """頭が自分から話すきっかけにする kind。それ以外は状態ストアに入れるだけ。"""
 
 
 class MinecraftRules:
-    def reduce(
-        self, store: StateStore, payload: dict[str, Any], ts: datetime | None = None
-    ) -> Reduced:
+    def reduce(self, store: StateStore, payload: dict[str, Any]) -> Reduced:
         kind = str(payload.get("kind", "system"))
         raw_data = payload.get("data")
         data = cast(dict[str, Any], raw_data) if isinstance(raw_data, dict) else {}
@@ -179,8 +176,8 @@ class MinecraftRules:
         me = store.facts.get("player")
         facts: dict[str, Any] = {}
         progress: dict[str, Any] = {}
-        marks: dict[str, str] = {}
         notable = kind in NOTABLE
+        quiet = False
         match kind:
             case "session.user":
                 facts["player"] = data.get("player")
@@ -199,6 +196,8 @@ class MinecraftRules:
                     facts["in_world"] = True
             case "world.stop":
                 facts["in_world"] = False
+                # ワールドを出るときの読み込み画面が残らないように(Modの screen.open)
+                facts["screen"] = None
             case "player.left":
                 if data.get("player") == me:
                     facts["in_world"] = False
@@ -206,13 +205,8 @@ class MinecraftRules:
                 if me is not None and data.get("player") != me:
                     notable = False
                 else:
+                    progress["deaths"] = int(store.progress.get("deaths", 0)) + 1
                     progress["last_death"] = data.get("message") or text
-                    if _recent(store, "death.screen", ts):
-                        notable = False  # 画面ですでに数えて知らせた
-                    else:
-                        progress["deaths"] = int(store.progress.get("deaths", 0)) + 1
-                    if ts is not None:
-                        marks["death.log"] = ts.isoformat()
             case "advancement":
                 if me is not None and data.get("player") != me:
                     notable = False
@@ -224,51 +218,60 @@ class MinecraftRules:
                     else:
                         done.append(title)
                         progress["advancements"] = done[-ADVANCEMENT_KEEP:]
+            # ---- ここから下はクライアントMod(mods/minecraft-neoforge)だけが送る kind ----
+            case "mod.hello":
+                facts["version"] = data.get("version")
+            case "player.state":
+                quiet = True
+                facts.update(_player_facts(data))
+            case "screen.open":
+                quiet = True
+                facts["screen"] = _screen_name(data)
+            case "screen.close":
+                quiet = True
+                facts["screen"] = None
+            case "advancement.chat" | "overlay":
+                # 正解の記録にだけ書く kind。ハブに来ても二重に数えない
+                quiet = True
             case _:
                 pass
-        return _reduced(facts, progress, marks, notable, text)
-
-    def reduce_screen(self, store: StateStore, payload: dict[str, Any], ts: datetime) -> Reduced:
-        """画面の目の screen.classified を当てる。
-
-        画面からは「誰が」は分からないが、写っているのは自分の画面なので自分の出来事とみなす。
-        """
-        scene = str(payload.get("scene", ""))
-        progress: dict[str, Any] = {}
-        marks: dict[str, str] = {}
-        notable = bool(payload.get("notify", True))
-        match scene:
-            case "minecraft.death":
-                text = "死亡画面が出た"
-                if _recent(store, "death.log", ts):
-                    notable = False  # ログですでに数えて知らせた
-                else:
-                    progress["deaths"] = int(store.progress.get("deaths", 0)) + 1
-                marks["death.screen"] = ts.isoformat()
-            case "minecraft.toast":
-                # 何のトーストかは画面の目では分からない。切り抜きを見た頭が読んで判断する
-                text = "右上にトーストが出た(切り抜きを頭に渡した)"
-                progress["toasts_seen"] = int(store.progress.get("toasts_seen", 0)) + 1
-            case _:
-                text = f"画面: {scene}"
-        return _reduced({}, progress, marks, notable, text)
+        update: dict[str, Any] = {}
+        if facts:
+            update["facts"] = facts
+        if progress:
+            update["progress"] = progress
+        return Reduced(update=update, notable=notable and not quiet, summary=text, quiet=quiet)
 
 
-def _recent(store: StateStore, mark: str, ts: datetime | None) -> bool:
-    sec = seconds_since(store, mark, ts)
-    return sec is not None and sec <= SAME_EVENT_SEC
+_PLAYER_FACT_KEYS = (
+    "dimension",
+    "biome",
+    "health",
+    "max_health",
+    "food",
+    "xp_level",
+    "gamemode",
+    "held",
+    "looking_at",
+)
 
 
-def _reduced(
-    facts: dict[str, Any],
-    progress: dict[str, Any],
-    marks: dict[str, str],
-    notable: bool,
-    text: str,
-) -> Reduced:
-    update: dict[str, Any] = {}
-    if facts:
-        update["facts"] = facts
-    if progress:
-        update["progress"] = progress
-    return Reduced(update=update, notable=notable, summary=text, marks=marks)
+def _player_facts(data: dict[str, Any]) -> dict[str, Any]:
+    """Modの player.state のうち、頭に見せる分だけを facts にする(持ち物の一覧などは入れない)。"""
+    facts: dict[str, Any] = {k: data.get(k) for k in _PLAYER_FACT_KEYS}
+    pos = data.get("pos")
+    if isinstance(pos, dict):
+        p = cast(dict[str, Any], pos)
+        facts["pos"] = [p.get("x"), p.get("y"), p.get("z")]
+    return facts
+
+
+def _screen_name(data: dict[str, Any]) -> str | None:
+    """開いた画面の名前。コンテナならメニューのID(mekanism:... など)、それ以外はクラス名の末尾。"""
+    menu = data.get("menu")
+    if isinstance(menu, str):
+        return menu
+    cls = str(data.get("class") or "")
+    if not cls or cls == "none":
+        return None
+    return cls.rsplit(".", 1)[-1]

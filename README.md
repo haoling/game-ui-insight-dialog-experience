@@ -77,47 +77,15 @@ uv run guide-eye-minecraft --log "C:\Users\you\curseforge\minecraft\Instances\<�
 
 届いた `game.log` はすべて状態ストアのSQLite(`game_events` テーブル)に入り、`/api/game-events` で新しい順に読めます。頭に渡すもの(上の表)は、能動発話のクールダウン(20秒)を通ってから頭が話すかどうかを決めます。
 
-## 画面を見る(Minecraft の死亡と進捗)
-
-読み取りの本線は画面です。ゲームPCで画面の目を動かすと、画面を撮り続け、変化のあったフレームだけ画面分類にかけ、場面に入った瞬間に `screen.classified` を神経へ送ります。ログもModも要りません。
-
-```sh
-uv run --extra screen guide-eye-screen   # 画面の目に要る mss / numpy / pillow も入る
-```
-
-今見分けるのは2つです。どちらも文字は読まず、色と配置だけで決めるので、ゲームの言語やGUIの大きさ、Modに左右されにくくしています。何が書いてあるかは、見つけた場所の切り抜き(JPEG、幅640pxまで)を封筒に載せて頭(VLM)に見せ、頭が読んで話すかどうかを決めます。
-
-| scene | 見るところ | 頭に見せる切り抜き | 状態ストア |
-| --- | --- | --- | --- |
-| `minecraft.death` | 画面全体に重なる赤い幕の色域、下半分の赤み、真ん中のボタンの灰色、上の白い題字(Minecraft 1.21.1 の値) | 題字・死因・点数のあたり | progress.deaths |
-| `minecraft.toast` | 右端に貼りついた、一色で塗られた横長の箱と、その中の文字や絵。進捗・レシピ・Modの通知など種類は問わない | トーストの箱 | progress.toasts_seen |
-
-- 2フレーム続けて見えたら「入った」、3フレーム続けて消えたら「出た」とみなし、入った瞬間に1回だけ送ります
-- 頭のモデルは画像を読めるもの(VLM)にしてください
-- ログの目と両方動かしても、15秒以内に両方から届いた死亡は1回として数え、頭にも1回だけ渡します
-- Windows では、Minecraft のウィンドウの中身だけを、Minecraft が一番手前にあるときだけ撮ります(タイトルに `Minecraft` を含み、クラス名が `GLFW30` のウィンドウ)。ブラウザやターミナルが手前にあるあいだは何も見ません。別のタイトルなら `--window <タイトルの一部>`
-- 排他フルスクリーンだと真っ黒に撮れることがあります。ウィンドウか、ボーダーレス(ビデオ設定のフルスクリーンをオフにして最大化)で遊んでください
-- 撮るのに失敗しても(BitBlt のタイムアウトなど)落ちずに次の回にまた撮ります
-- `--window ""` にすると画面全体を撮ります。複数モニターなら `--monitor`(1 が主モニター)、画面の一部だけなら `--region x,y,幅,高さ`。撮る速さは `--fps`(既定 4)
-- `--dry-run` で、送らずに出すはずのイベントを表示します
-- `--save <フォルダ>` で、場面に入ったフレームをPNG(と判定の手がかりのJSON)で保存します。画面カタログの例画像集めに使います
-- `--replay <フォルダか画像>` で、画像を1枚ずつ分類して判定と手がかりを表示します。Minecraft で F2 を押して撮ったスクリーンショット(インスタンスの `screenshots` フォルダ)で、正しく見えるかを確かめられます
-
-| 変数 | 既定 | 内容 |
-| --- | --- | --- |
-| `GUIDE_GAME` | `minecraft` | どのゲームの検出器を使うか |
-| `GUIDE_SCREEN_WINDOW` | `Minecraft` | 撮るウィンドウのタイトルの一部(Windows)。空にすると画面全体 |
-| `GUIDE_SCREEN_MONITOR` | `1` | ウィンドウを撮らないときに撮るモニター |
-| `GUIDE_SCREEN_REGION` | 未設定 | 撮る範囲 `x,y,幅,高さ` |
-| `GUIDE_SCREEN_FPS` | `4` | 1秒に撮る枚数 |
-| `GUIDE_SCREEN_RING` | `12` | 手元に残すフレームの数(フルHDで1枚約6MB) |
-| `GUIDE_SCREEN_SAVE` | 未設定 | 場面に入ったフレームを保存するフォルダ |
-
 ## ダッシュボード
 
 神経の `/dashboard` を開くと、イベントの流れと各コンポーネントの接続状態をその場で見られます。「会話」欄に文字を打つと、PTT押下 → PTT離す → 文字起こし確定 の3つのイベントとして神経に流れ、頭が返事をします。声なしで会話のループを回すための入口です(source は `keyboard@dashboard`)。「ターン状態」には、セッションごとの5つの状態(待機・録音・確定待ち・思考・発話)と直前の遷移、結果キューの数、呼び出し中の頭、状態ストアの中身が出ます。その下の「ゲームの出来事」には、届いた `game.log` が新しい順に並びます(★ は頭に渡したもの)。口(スマホ)がつながっていないときは、返事を文字だけで返したことにしてすぐ待機に戻ります。
 
 `GUIDE_DEBUG=1` で起動したときは、PTT押下や再生完了などのイベントを画面から発行できます。ダッシュボード自体が「デバッガ」というコンポーネントとしてハブにつながり、発行したイベントの source は `debugger@dashboard` になり、既定ではデバッグ用セッション(`debug`)に送られるので、プレイ中のセッションの状態は壊しません。
+
+## Minecraft の読み取りMod
+
+`mods/minecraft-neoforge` は、Minecraft(NeoForge)のクライアント専用Modです。死亡・進捗・チャット・開いている画面・プレイヤーの状態を、ログと同じ `game.log` の形でハブへ送ります(感覚器)。評価のときは、同じ内容を画面読み取りの正解としてJSONLに残せます。正解の記録は `guide.truth.Truth` で読み、フレームの時刻から「そのとき画面に何が出ていたか」を引けます。詳しくは [mods/minecraft-neoforge/README.md](mods/minecraft-neoforge/README.md) を見てください。
 
 ## 開発
 
@@ -140,7 +108,9 @@ uv run pyright         # 型チェック
 | `src/guide/state.py` | 状態ストア(ゴール・facts・進捗・recent・最近のゲームの出来事) |
 | `src/guide/statedb.py` | 状態ストアの保存先(SQLite) |
 | `src/guide/games` | ゲームごとの知識(ログの読み方と、状態ストアへの当て方) |
-| `src/guide/eye` | 目。Minecraft のログを追いかけて送るもの(`guide-eye-minecraft`)と、画面の目(`screen/`、`guide-eye-screen`) |
+| `src/guide/eye` | 目。今は Minecraft のログを追いかけて送るもの(`guide-eye-minecraft`) |
+| `src/guide/truth.py` | Modが書いた正解の記録を読み、フレームの時刻で状態・画面・出来事を引く |
+| `mods/minecraft-neoforge` | Minecraft のクライアント専用Mod(Java、Gradle) |
 | `src/guide/replay.py` | 記録したJSONLを偽物の頭で流し直す(録画と再生) |
 
 ### テストの方針

@@ -198,6 +198,13 @@ class Session:
         rules = rules_for(env.game or self.store.game)
         reduced = rules.reduce(self.store, env.payload, env.ts)
         kind = str(env.payload.get("kind", "log"))
+        if reduced.quiet:
+            changed = self.store.apply(reduced.update) if reduced.update else {}
+            if changed:
+                self._dirty = True
+                await self._send_mouth(env, "state.changed", changed)
+                self._emit_turn(self.state.phase, env, [])
+            return False
         return bool(await self._record(env, kind, reduced))
 
     async def _screen(self, env: Envelope) -> bool | None:
@@ -225,7 +232,6 @@ class Session:
             )
         )
         self._dirty = True
-        self.store.marks.update(reduced.marks)
         changed = self.store.apply(reduced.update) if reduced.update else {}
         if changed:
             await self._send_mouth(env, "state.changed", changed)
