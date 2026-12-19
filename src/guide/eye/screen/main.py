@@ -54,6 +54,8 @@ COMPONENT = "eye-screen"
 EYE_LABEL = "PCの手前のウィンドウ"
 QUEUE_MAX = 30
 IMAGE_MAX_WIDTH = 1280
+MANUAL_MAX_WIDTH = 1920
+"""頼まれた1枚(manual)は大きいまま送る。数を数える・細かい文字を読むなどの質問に答えるため。"""
 CROP_MAX_WIDTH = 640
 _UNSENT = "\0unsent"
 
@@ -275,7 +277,9 @@ class ScreenEye:
             "reason": reason,
             "score": round(score, 3),
             "size": [frame.width, frame.height],
-            "image": to_data_uri(frame.image, IMAGE_MAX_WIDTH),
+            "image": to_data_uri(
+                frame.image, MANUAL_MAX_WIDTH if reason == "manual" else IMAGE_MAX_WIDTH
+            ),
         }
         if reason == "change" and roi is not None and roi[2] * roi[3] < 0.5:
             x, y = round(roi[0] * frame.width), round(roi[1] * frame.height)

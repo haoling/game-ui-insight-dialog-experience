@@ -185,6 +185,7 @@ class Session:
         db: StateDB | None = None,
         policy: CapturePolicy | None = None,
         observer_model: Asker | None = None,
+        read_model: Asker | None = None,
         budget: Budget | None = None,
         turn: TurnConfig | None = None,
         observer_hints: bool = True,
@@ -212,7 +213,9 @@ class Session:
         self.policy = policy or CapturePolicy(db=db)
         self.observer: Observer | None = None
         if observer_model is not None:
-            self.observer = Observer(observer_model, budget or Budget(), hub.publish)
+            self.observer = Observer(
+                observer_model, budget or Budget(), hub.publish, reader=read_model
+            )
         self.window: dict[str, Any] | None = None
         """目が今見ている手前のウィンドウ(key, title, process, allow)。"""
         self._asking: set[asyncio.Task[None]] = set()

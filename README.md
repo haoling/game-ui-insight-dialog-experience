@@ -139,6 +139,7 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 | 変数 | 既定 | 内容 |
 | --- | --- | --- |
 | `GUIDE_OBSERVER_MODEL` | 未設定 | 観察係のモデル(画像を読めるもの)。未設定なら観察係はおらず、届いたフレームは見ずに捨てる。接続先とキーは頭と同じ |
+| `GUIDE_READ_MODEL` | 未設定 | 頭が read_screen で聞いた質問に答えるモデル(画像を読めるもの)。数を数える・細かい文字を読むなど難しい頼みなので、観察係より強いモデルにできる。未設定なら観察係のモデルが答える |
 | `GUIDE_OBSERVER_BUDGET` | `1.0` | 観察係の予算(1時間あたりのドル) |
 | `GUIDE_SYSTEM_MODEL` | 未設定 | 撮ってよいか迷ったときに文字だけで聞くモデル(出力の補正と同じもの) |
 | `GUIDE_CAPTURE_ALLOW` | 未設定 | 撮るウィンドウ(プロセス名かタイトルの一部、カンマ区切り) |

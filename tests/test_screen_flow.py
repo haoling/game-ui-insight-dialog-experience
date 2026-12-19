@@ -17,7 +17,7 @@ from tests.test_screen_eye import CHAT, GAME, blank, make_eye
 BROWSER_TITLE = "Minecraft Wiki - Google Chrome"
 
 
-async def setup(*, answers=(), policy=None, db=None, system=None):
+async def setup(*, answers=(), policy=None, db=None, system=None, reader=None):
     hub = Hub()
     head = FakeHead()
     vlm = FakeAsker([json.dumps(a) for a in answers])
@@ -29,6 +29,7 @@ async def setup(*, answers=(), policy=None, db=None, system=None):
         clock=lambda: 100.0,
         policy=policy or CapturePolicy(allow=["javaw.exe"], db=db, model=system),
         observer_model=vlm,
+        read_model=reader,
         budget=Budget(per_hour=1000.0),
     )
     eye, grab, t = make_eye([GAME])
@@ -301,6 +302,7 @@ async def test_head_reads_the_screen_through_the_screen_eye() -> None:
     assert len(vlm.calls) == 2
     text = vlm.calls[1]["messages"][-1]["content"]
     assert "送られた理由: manual" in text and "相棒からの質問: 体力はいくつ?" in text
+    assert "前回の画像" not in text  # 質問に答えるときは今回の1枚だけ
     assert len(head.calls) == 2
     last = head.calls[1][-1]["content"]
     assert "ハートは3つ残っている" in last
@@ -344,3 +346,20 @@ def test_python_plugin_eye_offers_read_screen_only_with_on_look() -> None:
     cam.on_look(lambda: None)
     tools = cam.hello()["payload"]["provides"]["tools"]
     assert [t["name"] for t in tools] == ["read_screen"]
+
+
+async def test_read_screen_can_use_a_stronger_model() -> None:
+    reader = FakeAsker([json.dumps(observation(answer="10個"))])
+    hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick = await setup(
+        answers=[observation(summary="ワールドに入った")], reader=reader
+    )
+    head._replies = [read_screen_reply("大釜はいくつ?"), SAID]
+    await hub.publish(eye.hello())
+    await tick()
+    await tick()
+    await talk_to(hub, "大釜いくつ?")
+    await mgr.wait_idle()
+    t[0] = 1.0
+    await tick()
+    assert len(vlm.calls) == 1 and len(reader.calls) == 1  # 質問はふだんの観察係でなく強いほうへ
+    assert "10個" in head.calls[1][-1]["content"]

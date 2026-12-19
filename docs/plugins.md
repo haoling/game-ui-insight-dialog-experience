@@ -97,7 +97,7 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
 {"type": "screen.frame", "payload": {"image": "data:image/jpeg;base64,...", "reason": "change"}}
 ```
 
-- `image` は JPEG の data URI。幅1280px程度に縮めてください
+- `image` は JPEG の data URI。幅1280px程度に縮めてください(頼まれた1枚 `manual` は、細かいところまで読めるよう幅1920pxくらいまでなら大きいままでかまいません)
 - `reason` は `change`(変わった)・`keyframe`(一定時間ごと)・`manual`(頼まれた)。変わったときと数十秒に1回くらい送れば十分です。観察係は予算(既定 1時間 $1)の中で間引きます
 - 目のプラグインは、つないだ時点で「見せてよい画面」とみなし、PC の画面のような撮影可否の判定はしません。見せたくない画面は送らないでください
 - 神経から `capture.request` が届いたら、変化が無くても `reason: "manual"` で1枚送ります(PC の画面の目がつながっていないときだけ届きます)

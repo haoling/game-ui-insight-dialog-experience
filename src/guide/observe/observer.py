@@ -63,7 +63,8 @@ OBSERVER_PROMPT = """\
   いま画面に何が出ているかを activity と details にしっかり書く。チャット欄の
   「[GUIDE] 観察係に見せます」はこの頼みの表示なので、出来事として扱わない
 - 「相棒からの質問」があれば、相棒(話す係)がこの画面で確かめたいこと。画像で分かる範囲で
-  answer に一、二文で答える。読めない・写っていないなら、そう答える
+  answer に一、二文で答える。数を聞かれたら、画像の中の一つ一つを端から順に数えてから答える。
+  読めない・写っていないなら、そう答える。この画像だけを見て答え、前の観察の内容で埋めない
 - チャット欄の「[GUIDE] …」「[あなた → GUIDE] …」は、プレイヤーと相棒(このシステム)の会話。
   ゲームの出来事として扱わない
 
@@ -161,8 +162,12 @@ class Observer:
         *,
         history: int = 5,
         timeout: float = 45.0,
+        reader: Asker | None = None,
     ) -> None:
         self.model = model
+        self.reader = reader
+        """頭の read_screen の質問に答えるモデル。None なら観察係と同じモデル。
+        数を数える・小さい文字を読むなど、ふだんの観察より難しいことを聞かれるので分けられる。"""
         self.timeout = timeout
         """1回の呼び出しの上限(秒)。OpenRouter は待つあいだ空白を送り続けることがあり、
         HTTPの読み取りタイムアウトでは切れないので、呼び出し全体に上限をかける。"""
@@ -275,7 +280,10 @@ class Observer:
         parts: list[dict[str, Any]] = [{"type": "text", "text": self.text(env)}]
         mem = self.memory(self._group(env))
         shown = [("前回", mem.previous), ("今回", str(p["image"]))]
-        if p.get("crop"):
+        if env.id in self._questions:
+            # 質問に答えるときは今回の1枚だけ。前回と見比べさせると、答えより変化探しに気を取られる
+            shown = [("今回", str(p["image"]))]
+        elif p.get("crop"):
             shown.append(("変わった部分", str(p["crop"])))
         for label, url in shown:
             if url:
@@ -325,13 +333,17 @@ class Observer:
         }
         if env.id in self._hints:
             out["hints"] = self._hints[env.id]
+        model = self.model
         if env.id in self._questions:
             out["question"] = self._questions[env.id]
             out["requested_by"] = env.correlation_id  # 頭の read_screen(tool.call)の id
+            if self.reader is not None:
+                model = self.reader
+                out["model"] = model.model
         try:
             log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
             c = await asyncio.wait_for(
-                self.model.ask(self.messages(env), (), OBSERVATION_SCHEMA, "observation"),
+                model.ask(self.messages(env), (), OBSERVATION_SCHEMA, "observation"),
                 self.timeout,
             )
             cost = _cost(c.usage)
