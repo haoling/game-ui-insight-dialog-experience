@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
@@ -18,6 +19,8 @@ import httpx
 
 from guide.head.output import HEAD_OUTPUT_SCHEMA, SYSTEM_REPAIR_PROMPT, SystemRepair
 from guide.usage import METER, UsageMeter
+
+log = logging.getLogger(__name__)
 
 Messages = Sequence[Mapping[str, Any]]
 
@@ -144,8 +147,9 @@ class OpenAICompatHead:
         try:
             try:
                 res = await self._client.post(self._url, headers=self._headers(), json=body)
-            except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ConnectError):
+            except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ConnectError) as e:
                 # 使い回した接続が向こうで切られていることがある(実機で ReadError)。1回だけやり直す
+                log.warning("%s: 接続が切れたのでやり直します(%r)", self.role, e)
                 res = await self._client.post(self._url, headers=self._headers(), json=body)
             if res.status_code >= 400:
                 raise HeadError(f"HTTP {res.status_code}: {res.text[:500]}")
