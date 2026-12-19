@@ -224,3 +224,10 @@ def test_gathered_events_are_not_lost_after_an_empty_utterance() -> None:
     s, _ = run([SpeechStart(), SpeechEnd()], s)
     s, cmds = step(s, SttFinal(""))
     assert cmds == [InvokeHead(1, "event", None, (), events=(death,))]
+
+
+def test_requested_look_skips_the_cooldown() -> None:
+    s, _ = run([GameEvent("death", now=100.0)])
+    s, _ = run([HeadReply(1, speak=False)], s)
+    s, cmds = run([GameEvent("screen", now=105.0, data={"requested": True})], s)
+    assert len(cmds) == 1 and isinstance(cmds[0], InvokeHead)

@@ -316,7 +316,8 @@ def _maybe_proactive(state: TurnState, ev: GameEvent) -> tuple[TurnState, list[C
             return state, []
         return replace(state, gathering=(*state.gathering, ev)), []
     last = state.last_proactive_at
-    if last is not None and ev.now - last < cfg.proactive_cooldown_sec:
+    requested = bool(ev.data.get("requested"))  # プレイヤーが「見て」と頼んだ。話しかけと同じ扱い
+    if not requested and last is not None and ev.now - last < cfg.proactive_cooldown_sec:
         return state, []
     state = replace(state, last_proactive_at=ev.now, gathering=(ev,))
     if cfg.gather_sec <= 0:

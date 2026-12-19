@@ -58,3 +58,11 @@ def test_situation_for_results_and_events() -> None:
     text = situation_text(store, InvokeHead(2, "event", None, (), events=(ev,)))
     assert "ゲームのイベント: death" in text
     assert "speak を false" in text
+
+
+def test_requested_look_must_be_answered() -> None:
+    store = StateStore()
+    ev = GameEvent(kind="screen", now=0.0, data={"summary": "変化なし", "requested": True})
+    text = situation_text(store, InvokeHead(1, "event", None, (), events=(ev,)))
+    assert "必ず答える" in text
+    assert "speak を false にする" not in text

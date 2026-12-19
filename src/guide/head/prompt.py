@@ -136,7 +136,13 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
                 )
             for ev in cmd.events:
                 lines.append(f"ゲームのイベント: {ev.kind} {_dump(ev.data)}")
-            lines.append("自分から話すかどうかを決める。話さないなら speak を false にする。")
+            if any(ev.data.get("requested") for ev in cmd.events):
+                lines.append(
+                    "プレイヤーが「今の画面を見て」と頼んだ(requested)。話しかけられたのと同じなので、"
+                    "観察係が見た様子をもとに必ず答える(speak を true にする)。"
+                )
+            else:
+                lines.append("自分から話すかどうかを決める。話さないなら speak を false にする。")
     if cmd.trigger != "event" and cmd.events:
         lines.append("")
         lines.append("# 同じ頃に届いたゲームのイベント")
