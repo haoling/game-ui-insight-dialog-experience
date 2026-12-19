@@ -7,6 +7,7 @@
 - GUIDE_DB(状態ストアのSQLiteファイル。既定 guide.db。Dockerでは /data/guide.db)
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
+- 画面の観察係と「撮ってよいか」の設定は guide.observe.config.observe_from_env を参照
 - GUIDE_CHARACTER_FILE / GUIDE_GAME_PROFILE_FILE / GUIDE_ADVANCED_FILE(プロンプトの層2〜4)
 """
 
@@ -22,6 +23,7 @@ from guide.dotenv import load_dotenv
 from guide.head import PromptLayers, head_from_env
 from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
+from guide.observe.config import observe_from_env
 from guide.session import SessionManager
 from guide.statedb import StateDB
 
@@ -52,8 +54,16 @@ def main() -> None:
     hub = Hub(recorder=recorder)
     db = StateDB(os.environ.get("GUIDE_DB") or "guide.db")
     head, system_repair = head_from_env()
+    policy, observer_model, budget = observe_from_env(db=db)
     sessions = SessionManager(
-        hub, head, system_repair=system_repair, layers=layers_from_env(), db=db
+        hub,
+        head,
+        system_repair=system_repair,
+        layers=layers_from_env(),
+        db=db,
+        policy=policy,
+        observer_model=observer_model,
+        budget=budget,
     )
     app = create_app(hub, debug=debug, sessions=sessions)
     try:

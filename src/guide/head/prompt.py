@@ -75,11 +75,6 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
             ev = cmd.event
             if ev is not None:
                 lines.append(f"ゲームのイベント: {ev.kind} {_dump(ev.data)}")
-                if ev.image:
-                    lines.append(
-                        "添付の画像は、このイベントが起きたときの画面の該当部分の切り抜き。"
-                        "書いてあることを読んで状況をつかむ。"
-                    )
             lines.append("自分から話すかどうかを決める。話さないなら speak を false にする。")
     if cmd.results:
         lines.append("")

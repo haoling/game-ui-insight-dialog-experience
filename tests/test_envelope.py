@@ -13,7 +13,7 @@ def make(**kw: object) -> Envelope:
 
 
 def test_event_types_are_19() -> None:
-    assert len(EVENT_TYPES) == 19
+    assert len(EVENT_TYPES) == 23
 
 
 def test_defaults_are_filled() -> None:

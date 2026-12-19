@@ -1,17 +1,16 @@
-"""画面のキャプチャ。
+"""手前のウィンドウを見張り、撮ってよいと言われたウィンドウの中身だけを撮る。
 
-- ``WindowCapture``: ゲームのウィンドウの中身だけを撮る(Windows)。ゲームが手前に無いときは撮らない
-- ``MssCapture``: 本物の画面(mss。Windows / macOS / Linux)。モニター全体か、その一部を撮る
-- ``ImageFiles``: フォルダの画像を名前順に1枚ずつ返す(録画の再生とテスト用)
+- ``ForegroundWindow``: 一番手前にあるウィンドウの情報(タイトル・プロセス名・位置)。画素は含まない
+- ``Watcher``: 手前のウィンドウを調べるもの。Windows では ``win32.Win32Foreground``
+- ``mss_grabber``: 画面の指定した範囲だけを撮る(mss)
 
-Minecraft を排他フルスクリーンにすると、Windows では真っ黒に撮れることがある。
-ウィンドウか、ボーダーレス(ビデオ設定のフルスクリーンをオフにして最大化)で遊ぶ。
+モニター全体は撮らない。ゲームを排他フルスクリーンにすると Windows では真っ黒に撮れることが
+あるので、ウィンドウかボーダーレス(フルスクリーンをオフにして最大化)で遊ぶ。
 """
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -21,20 +20,55 @@ from PIL import Image as PILImage
 
 from guide.eye.screen.frame import Image
 
-log = logging.getLogger("guide.eye.screen")
-
 IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".bmp", ".webp"})
 
-NOTHING: Image = np.zeros((0, 0, 3), dtype=np.uint8)
-"""今は見るものが無い(ゲームが手前に無い、撮るのに失敗した)。終わりではないので次も撮る。"""
+Grabber = Callable[[dict[str, int]], Image]
+"""画面の範囲(left, top, width, height)を撮る。"""
 
 
-class Capture(Protocol):
-    def grab(self) -> Image | None:
-        """1枚撮る。もう無ければ None(ファイルの再生の終わり)。今は見るものが無ければ NOTHING。"""
+@dataclass(frozen=True)
+class ForegroundWindow:
+    handle: int
+    title: str
+    process: str
+    """実行ファイル名(javaw.exe など)。分からなければ空。"""
+    left: int
+    top: int
+    width: int
+    height: int
+    minimized: bool = False
+
+    @property
+    def key(self) -> str:
+        """目が「同じウィンドウ」とみなす単位。タイトルが変われば(ブラウザのタブなど)別物。"""
+        return f"{self.handle}|{self.process}|{self.title}"
+
+    @property
+    def area(self) -> dict[str, int]:
+        return {"left": self.left, "top": self.top, "width": self.width, "height": self.height}
+
+    @property
+    def visible(self) -> bool:
+        return not self.minimized and self.width >= 64 and self.height >= 64
+
+
+class Watcher(Protocol):
+    def foreground(self) -> ForegroundWindow | None:
+        """一番手前のウィンドウ。分からなければ None。"""
         ...
 
-    def close(self) -> None: ...
+
+class ScriptedWatcher:
+    """決まった順にウィンドウを返す偽物(テストと、画像ファイルでの試運転用)。最後のものを返し続ける。"""
+
+    def __init__(self, windows: Sequence[ForegroundWindow | None]) -> None:
+        self._windows = list(windows)
+        self.calls = 0
+
+    def foreground(self) -> ForegroundWindow | None:
+        i = min(self.calls, len(self._windows) - 1)
+        self.calls += 1
+        return self._windows[i] if self._windows else None
 
 
 def load_image(path: str | Path) -> Image:
@@ -42,98 +76,14 @@ def load_image(path: str | Path) -> Image:
         return np.asarray(im.convert("RGB"), dtype=np.uint8)
 
 
-class MssCapture:
-    def __init__(self, monitor: int = 1, region: tuple[int, int, int, int] | None = None) -> None:
-        import mss  # ゲームPCでだけ要る
-
-        self._sct: Any = mss.mss()
-        monitors: list[dict[str, int]] = self._sct.monitors
-        if not 0 <= monitor < len(monitors):
-            raise ValueError(f"monitor {monitor} not found (have 0..{len(monitors) - 1})")
-        mon = monitors[monitor]
-        if region is not None:
-            x, y, w, h = region
-            self.area = {"left": mon["left"] + x, "top": mon["top"] + y, "width": w, "height": h}
-        else:
-            self.area = {k: mon[k] for k in ("left", "top", "width", "height")}
-
-    def grab(self) -> Image:
-        try:
-            shot: Any = self._sct.grab(self.area)
-        except Exception as e:  # BitBlt のタイムアウトなど。落ちずに次の回へ
-            log.warning("capture failed: %r", e)
-            return NOTHING
-        bgra = np.frombuffer(shot.bgra, dtype=np.uint8).reshape(shot.height, shot.width, 4)
-        return np.ascontiguousarray(bgra[:, :, 2::-1])
-
-    def close(self) -> None:
-        self._sct.close()
+def image_files(folder: str | Path) -> list[Path]:
+    return sorted(
+        p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES
+    )
 
 
-# ---- ゲームのウィンドウだけを撮る(Windows) ------------------------------------
-
-MINECRAFT_WINDOW_CLASS = "GLFW30"
-"""Minecraft(Java版)のウィンドウのクラス名。ブラウザの「Minecraft 管理…」などと区別する。"""
-
-
-@dataclass(frozen=True)
-class WindowInfo:
-    handle: int
-    title: str
-    left: int
-    top: int
-    width: int
-    height: int
-    foreground: bool
-    minimized: bool
-
-
-class WindowFinder(Protocol):
-    def find(self) -> WindowInfo | None: ...
-
-
-class WindowCapture:
-    """ゲームのウィンドウの中身だけを撮る。
-
-    ほかのウィンドウ(ブラウザなど)を見間違えないよう、ゲームが一番手前にあるときだけ撮る。
-    見つからない・最小化・裏にいる・撮るのに失敗したときは NOTHING を返して、次の回にまた試す。
-    """
-
-    def __init__(self, finder: WindowFinder, grabber: Callable[[dict[str, int]], Image]) -> None:
-        self.finder = finder
-        self._grab = grabber
-        self.state = "starting"
-
-    def _set(self, state: str, detail: str = "") -> None:
-        if state != self.state:
-            log.info("window: %s %s", state, detail)
-            self.state = state
-
-    def grab(self) -> Image:
-        win = self.finder.find()
-        if win is None:
-            self._set("not found")
-            return NOTHING
-        if win.minimized or win.width < 64 or win.height < 64:
-            self._set("minimized", win.title)
-            return NOTHING
-        if not win.foreground:
-            self._set("in background", win.title)
-            return NOTHING
-        self._set("watching", f"{win.title} {win.width}x{win.height}")
-        area = {"left": win.left, "top": win.top, "width": win.width, "height": win.height}
-        try:
-            return self._grab(area)
-        except Exception as e:  # BitBlt のタイムアウトなど。落ちずに次の回へ
-            log.warning("capture failed: %r", e)
-            return NOTHING
-
-    def close(self) -> None:
-        pass
-
-
-def mss_grabber() -> tuple[Callable[[dict[str, int]], Image], Callable[[], None]]:
-    import mss
+def mss_grabber() -> tuple[Grabber, Callable[[], None]]:
+    import mss  # ゲームPCでだけ要る
 
     sct: Any = mss.mss()
 
@@ -143,23 +93,3 @@ def mss_grabber() -> tuple[Callable[[dict[str, int]], Image], Callable[[], None]
         return np.ascontiguousarray(bgra[:, :, 2::-1])
 
     return grab, sct.close
-
-
-def image_files(folder: str | Path) -> list[Path]:
-    return sorted(
-        p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES
-    )
-
-
-class ImageFiles:
-    def __init__(self, paths: list[Path]) -> None:
-        self.paths = paths
-        self._it: Iterator[Path] = iter(paths)
-        self.current: Path | None = None
-
-    def grab(self) -> Image | None:
-        self.current = next(self._it, None)
-        return None if self.current is None else load_image(self.current)
-
-    def close(self) -> None:
-        pass

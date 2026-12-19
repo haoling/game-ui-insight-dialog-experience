@@ -1,6 +1,7 @@
 """目から神経のハブ(WS)へ封筒を送る部分。ログの目と画面の目で共通。
 
 神経が落ちていても待ってつなぎ直す。送りかけて切れた封筒は、つなぎ直したら最初に送る。
+神経から目への封筒(撮ってよいかの返事など)は ``on_message`` に渡す。
 """
 
 from __future__ import annotations
@@ -9,7 +10,9 @@ import asyncio
 import logging
 import re
 import socket
+from collections.abc import Callable
 
+from pydantic import ValidationError
 from websockets.asyncio.client import ClientConnection, connect
 
 from guide.protocol import Envelope
@@ -32,15 +35,26 @@ def put_dropping_oldest(queue: asyncio.Queue[Envelope], env: Envelope) -> None:
     queue.put_nowait(env)
 
 
-async def send_forever(url: str, component: str, queue: asyncio.Queue[Envelope]) -> None:
+async def send_forever(
+    url: str,
+    component: str,
+    queue: asyncio.Queue[Envelope],
+    *,
+    on_message: Callable[[Envelope], None] | None = None,
+    on_connect: Callable[[], None] | None = None,
+) -> None:
     delay = 1.0
+    first = True
     pending: Envelope | None = None  # 送りかけて切れたもの。つなぎ直したら最初に送る
     while True:
         try:
             async with connect(f"{url.rstrip('/')}/ws/{component}") as ws:
                 log.info("connected to %s as %s", url, component)
                 delay = 1.0
-                reader = asyncio.create_task(_drain(ws))
+                if on_connect is not None and not first:
+                    on_connect()  # つなぎ直した(初回はキューにあるものを送れば足りる)
+                first = False
+                reader = asyncio.create_task(_read(ws, on_message))
                 try:
                     while True:
                         if pending is None:
@@ -58,7 +72,12 @@ async def send_forever(url: str, component: str, queue: asyncio.Queue[Envelope])
             delay = min(delay * 2, 30.0)
 
 
-async def _drain(ws: ClientConnection) -> None:
-    # 神経から目への命令はまだ無い。エラー通知だけログに出す
+async def _read(ws: ClientConnection, on_message: Callable[[Envelope], None] | None) -> None:
     async for msg in ws:
-        log.info("from hub: %s", msg)
+        try:
+            env = Envelope.model_validate_json(msg)
+        except ValidationError:
+            log.info("from hub: %s", str(msg)[:300])  # エラー通知など
+            continue
+        if on_message is not None:
+            on_message(env)

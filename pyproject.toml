@@ -25,6 +25,7 @@ screen = [
 guide-nerve = "guide.__main__:main"
 guide-eye-minecraft = "guide.eye.minecraft:main"
 guide-eye-screen = "guide.eye.screen.main:main"
+guide-observe = "guide.observe.__main__:main"
 
 [dependency-groups]
 dev = [

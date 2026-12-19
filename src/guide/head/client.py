@@ -144,15 +144,25 @@ class OpenAICompatHead:
         )
 
     async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
+        return await self.ask(messages, images, HEAD_OUTPUT_SCHEMA, "head_reply")
+
+    async def ask(
+        self,
+        messages: Messages,
+        images: Sequence[str] = (),
+        schema: Mapping[str, Any] | None = None,
+        schema_name: str = "reply",
+    ) -> Completion:
+        """schema を渡すと(structured のとき)その JSONスキーマで答えさせる。
+
+        観察係や「撮ってよいか」の判定など、頭以外の係も同じ接続で使う。
+        OpenRouter なら usage に実際の費用(cost、ドル)が入る。
+        """
         body: dict[str, Any] = {"model": self.model, "messages": with_images(messages, images)}
-        if self._structured:
+        if self._structured and schema is not None:
             body["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {
-                    "name": "head_reply",
-                    "strict": False,
-                    "schema": HEAD_OUTPUT_SCHEMA,
-                },
+                "json_schema": {"name": schema_name, "strict": False, "schema": dict(schema)},
             }
         return await self._post(body)
 

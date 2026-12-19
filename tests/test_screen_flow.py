@@ -1,167 +1,136 @@
 # pyright: basic
-"""画面の目 → ハブ → セッション → 状態ストア(SQLite)の縦の流れ。"""
+# ruff: noqa: RUF059
+"""画面の目 → ハブ → セッション(撮ってよいか → 観察係)→ 状態ストア → 頭 の縦の流れ。"""
 
-from datetime import UTC, datetime, timedelta
+import json
 
-from guide.eye.screen.frame import RingBuffer
-from guide.eye.screen.main import ScreenEye
-from guide.eye.screen.minecraft import detectors
+from guide.eye.screen.capture import ScriptedWatcher
 from guide.head import FakeHead
 from guide.hub import Hub
+from guide.observe import Budget, CapturePolicy
 from guide.protocol import Envelope
 from guide.session import SessionManager
 from guide.statedb import StateDB
-from tests.screens import death_screen, toast, world
-from tests.test_screen_eye import Frames, jitter
+from tests.test_observe import FakeAsker, observation
+from tests.test_screen_eye import CHAT, GAME, blank, make_eye
 
-T0 = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
-
-
-def screen(scene: str, at: float, **data) -> Envelope:
-    return Envelope(
-        type="screen.classified",
-        ts=T0 + timedelta(seconds=at),
-        source="eye-screen@gamepc",
-        session_id="main",
-        game="minecraft",
-        payload={
-            "frame_ref": "gamepc:ring:1",
-            "scene": scene,
-            "confidence": 0.9,
-            "auto_read": False,
-            "notify": True,
-            "data": data,
-        },
-    )
+BROWSER_TITLE = "Minecraft Wiki - Google Chrome"
 
 
-def log(kind: str, at: float, **data) -> Envelope:
-    return Envelope(
-        type="game.log",
-        ts=T0 + timedelta(seconds=at),
-        source="eye@gamepc",
-        session_id="main",
-        game="minecraft",
-        payload={"kind": kind, "text": data.get("message", kind), "data": data},
-    )
-
-
-async def setup(db: StateDB | None = None, clock: list[float] | None = None):
+async def setup(*, answers=(), policy=None, db=None, system=None):
     hub = Hub()
-    now = clock if clock is not None else [100.0]
     head = FakeHead()
-    mgr = SessionManager(hub, head, db=db or StateDB(":memory:"), clock=lambda: now[0])
-    to_mouth = []
+    vlm = FakeAsker([json.dumps(a) for a in answers])
+    db = db or StateDB(":memory:")
+    mgr = SessionManager(
+        hub,
+        head,
+        db=db,
+        clock=lambda: 100.0,
+        policy=policy or CapturePolicy(allow=["javaw.exe"], db=db, model=system),
+        observer_model=vlm,
+        budget=Budget(per_hour=1000.0),
+    )
+    eye, grab, t = make_eye([GAME])
+    to_eye: list[Envelope] = []
+    to_mouth: list[Envelope] = []
 
-    async def mouth(e):
+    async def eye_in(e: Envelope) -> None:
+        to_eye.append(e)
+        eye.on_message(e)
+
+    async def mouth(e: Envelope) -> None:
         to_mouth.append(e)
 
+    hub.connect("eye-screen", eye_in)
     hub.connect("mouth", mouth)
-    return hub, mgr, head, to_mouth
 
-
-async def test_screen_eye_death_reaches_the_store_and_the_head() -> None:
-    base = world("plains")
-    dead = death_screen(base)
-    eye = ScreenEye(
-        Frames([base, dead, jitter(dead, 1), jitter(dead, 2)]),
-        detectors(),
-        game="minecraft",
-        session_id="main",
-        source="eye-screen@gamepc",
-        ring=RingBuffer("gamepc"),
-    )
-    hub, mgr, head, to_mouth = await setup()
-    while (envs := eye.tick()) is not None:
-        for env in envs:
+    async def tick():
+        for env in eye.tick():
             await hub.publish(env)
-            await mgr.wait_idle()
-    store = mgr.sessions["main"].store
-    assert store.progress["deaths"] == 1
-    assert store.events[-1].kind == "screen:minecraft.death"
-    assert store.events[-1].text == "死亡画面が出た"
-    assert any(e.type == "state.changed" for e in to_mouth)
-    # 能動発話のきっかけになる
-    assert len(head.calls) == 1
-    assert "ゲームのイベント: screen:minecraft.death" in head.calls[0][1]["content"]
-    await mgr.aclose()
+        await mgr.wait_idle()
+
+    return hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick
 
 
-async def test_death_from_log_and_screen_is_counted_once() -> None:
-    hub, mgr, head, _ = await setup()
-    await hub.publish(screen("minecraft.death", 0))
-    await mgr.wait_idle()
-    await hub.publish(log("death", 1.5, player="haoling", message="haolingは溶岩遊びをした"))
-    await mgr.wait_idle()
-    store = mgr.sessions["main"].store
-    assert store.progress["deaths"] == 1
-    assert store.progress["last_death"] == "haolingは溶岩遊びをした"  # 死因はログから足す
-    assert len(head.calls) == 1
-    # 間が空けば別の死亡
-    await hub.publish(screen("minecraft.death", 120))
-    await mgr.wait_idle()
-    assert store.progress["deaths"] == 2
-    await mgr.aclose()
+async def test_game_window_is_allowed_observed_and_spoken_about() -> None:
+    answers = [
+        observation(summary="ワールドに入った"),
+        observation(activity="ネザーで探索中", summary="死亡画面が出た", notable=True),
+    ]
+    hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick = await setup(answers=answers)
+    await tick()  # 手前のウィンドウを知らせる → 撮ってよいと返る
+    assert [e.payload["allow"] for e in to_eye] == [True]
+    await tick()  # 撮って送る → 観察係が見る
+    s = mgr.sessions["main"]
+    assert s.store.facts["activity"] == "Minecraftをプレイ中"
+    assert s.store.facts["playing"] is True
+    assert s.store.facts["window"] == f"{GAME.title} (javaw.exe)"
+    assert head.calls == []  # 注目すべき変化ではないので頭は呼ばない
+    grab.image = blank(200)
+    t[0] = 5.0
+    await tick()
+    assert s.store.facts["activity"] == "ネザーで探索中"
+    assert len(head.calls) == 1  # 死亡で頭が自分から話すか決める
+    prompt = head.calls[0][-1]["content"]
+    assert "死亡画面が出た" in prompt
+    assert head.images == [[]]  # 頭は画像を見ない(観察を読むだけ)
+    assert mgr.db is not None
+    assert [e["text"] for e in mgr.db.events("main")] == [
+        "死亡画面が出た",
+        "ワールドに入った",
+    ]
+    assert len(vlm.calls) == 2
 
 
-async def test_log_first_then_screen_is_counted_once() -> None:
-    hub, mgr, _, _ = await setup()
-    await hub.publish(log("death", 0, player="haoling", message="haolingは落下した"))
-    await mgr.wait_idle()
-    await hub.publish(screen("minecraft.death", 0.8))
-    await mgr.wait_idle()
-    assert mgr.sessions["main"].store.progress["deaths"] == 1
-    await mgr.aclose()
+async def test_private_window_is_not_captured_or_observed() -> None:
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup()
+    eye.watcher = ScriptedWatcher([CHAT])
+    await tick()
+    await tick()
+    assert [e.payload["allow"] for e in to_eye] == [False]
+    assert grab.areas == [] and vlm.calls == []
+    s = mgr.sessions["main"]
+    assert s.store.facts["window"] == "撮らない画面"  # タイトルも頭に見せない
 
 
-async def test_toast_crop_is_shown_to_the_head() -> None:
-    hub, mgr, head, _ = await setup()
-    env = screen("minecraft.toast", 0, background=[33, 33, 33], gui_scale=2)
-    env = env.model_copy(
-        update={"payload": {**env.payload, "image": "data:image/jpeg;base64,AAAA"}}
+async def test_unknown_window_is_asked_to_the_system_model() -> None:
+    system = FakeAsker([json.dumps({"allow": True, "reason": "攻略サイト"})])
+    policy = CapturePolicy(model=system)
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(policy=policy)
+    from guide.eye.screen.capture import ForegroundWindow
+
+    wiki = ForegroundWindow(3, BROWSER_TITLE, "chrome.exe", 0, 0, 320, 180)
+    eye.watcher = ScriptedWatcher([wiki])
+    await tick()
+    assert [e.payload["allow"] for e in to_eye] == [True]
+    assert to_eye[0].payload["by"] == "model"
+    assert system.calls[0]["images"] == []
+    await tick()
+    assert len(vlm.calls) == 1
+
+
+async def test_frame_of_a_window_that_was_not_allowed_is_dropped() -> None:
+    hub, mgr, head, vlm, *_ = await setup()
+    await hub.publish(
+        Envelope(
+            type="screen.frame",
+            source="eye-screen@gamepc",
+            session_id="main",
+            payload={"window": {"key": "x"}, "reason": "new_window", "image": "data:,"},
+        )
     )
-    await hub.publish(env)
     await mgr.wait_idle()
-    store = mgr.sessions["main"].store
-    assert store.progress["toasts_seen"] == 1
-    assert len(head.calls) == 1
-    assert head.images == [["data:image/jpeg;base64,AAAA"]]
-    assert "添付の画像は" in head.calls[0][1]["content"]
-    await mgr.aclose()
+    assert vlm.calls == []
 
 
-async def test_resent_screen_event_is_ignored_and_survives_restart(tmp_path) -> None:
-    db = StateDB(tmp_path / "guide.db")
-    _hub, mgr, _, _ = await setup(db)
-    env = screen("minecraft.death", 0)
-    await mgr.get("main").handle(env)
-    await mgr.get("main").handle(env)
-    assert mgr.sessions["main"].store.progress["deaths"] == 1
-    await mgr.aclose()
-    db.close()
-    db2 = StateDB(tmp_path / "guide.db")
-    again = SessionManager(Hub(), FakeHead(), db=db2).get("main").store
-    assert again.progress["deaths"] == 1
-    assert "death.screen" in again.marks
-    rows = db2.events("main")
-    assert rows[0]["kind"] == "screen:minecraft.death"
-
-
-async def test_toast_eye_to_store() -> None:
-    base = world("cave")
-    shown = toast(base, scale=2)
-    eye = ScreenEye(
-        Frames([base, shown, jitter(shown, 1)]),
-        detectors(),
-        game="minecraft",
-        session_id="main",
-        source="eye-screen@gamepc",
-        ring=RingBuffer("gamepc"),
+async def test_observation_for_an_old_window_is_ignored() -> None:
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(
+        answers=[observation(activity="古い")]
     )
-    hub, mgr, _, _ = await setup()
-    while (envs := eye.tick()) is not None:
-        for env in envs:
-            await hub.publish(env)
-    await mgr.wait_idle()
-    assert mgr.sessions["main"].store.progress["toasts_seen"] == 1
-    await mgr.aclose()
+    await tick()
+    s = mgr.sessions["main"]
+    s.window = dict(s.window or {}, key="something-else")
+    await tick()  # フレームは捨てられる
+    assert vlm.calls == []
+    assert s.store.facts.get("activity") is None

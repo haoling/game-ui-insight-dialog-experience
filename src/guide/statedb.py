@@ -2,7 +2,8 @@
 
 - ``stores``: session_id ごとの状態ストア(ゴール・facts・進捗・recent・最近の出来事)。
   丸ごとJSONで1行
-- ``game_events``: 届いた game.log を全部(状態ストアの events は最近の数件だけ)
+- ``game_events``: 届いた game.log と観察係の観察を全部(状態ストアの events は最近の数件だけ)
+- ``capture_policy``: ウィンドウごとの「撮ってよいか」の判定(システムモデルに何度も聞かないため)
 
 神経を再起動しても、同じ session_id のセッションはここから状態を読み直して続きから始まる。
 書き込みは小さく回数も少ないので、セッションの受信箱タスクから同期で書く。
@@ -37,6 +38,13 @@ CREATE TABLE IF NOT EXISTS game_events (
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS game_events_session_ts ON game_events (session_id, ts);
+CREATE TABLE IF NOT EXISTS capture_policy (
+    key TEXT PRIMARY KEY,
+    allow INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    decided_by TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -112,6 +120,22 @@ class StateDB:
             }
             for r in rows
         ]
+
+    def capture_decision(self, key: str) -> tuple[bool, str, str] | None:
+        """覚えている「撮ってよいか」。(allow, reason, decided_by)。無ければ None。"""
+        row = self._conn.execute(
+            "SELECT allow, reason, decided_by FROM capture_policy WHERE key = ?", (key,)
+        ).fetchone()
+        if row is None:
+            return None
+        return bool(row["allow"]), str(row["reason"]), str(row["decided_by"])
+
+    def remember_capture(self, key: str, allow: bool, reason: str, decided_by: str) -> None:
+        self._conn.execute(
+            "INSERT OR REPLACE INTO capture_policy VALUES (?, ?, ?, ?, ?)",
+            (key, int(allow), reason, decided_by, datetime.now(UTC).isoformat()),
+        )
+        self._conn.commit()
 
     def close(self) -> None:
         self._conn.close()

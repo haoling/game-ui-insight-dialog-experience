@@ -9,6 +9,7 @@ from typing import Any
 from guide.head import Head, PromptLayers
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
+from guide.observe import Asker, Budget, CapturePolicy
 from guide.protocol import Envelope
 from guide.session.session import Session
 from guide.statedb import StateDB
@@ -24,6 +25,9 @@ class SessionManager:
         layers: PromptLayers | None = None,
         clock: Callable[[], float] | None = None,
         db: StateDB | None = None,
+        policy: CapturePolicy | None = None,
+        observer_model: Asker | None = None,
+        budget: Budget | None = None,
     ) -> None:
         self.hub = hub
         self.head = head
@@ -31,6 +35,10 @@ class SessionManager:
         self.layers = layers or PromptLayers()
         self._clock = clock
         self.db = db
+        self.policy = policy or CapturePolicy(db=db)
+        self.observer_model = observer_model
+        self.budget = budget or Budget()
+        """観察係の予算はセッションをまたいで1つ。"""
         self.sessions: dict[str, Session] = {}
         hub.subscribe("", self._route)
 
@@ -46,6 +54,9 @@ class SessionManager:
                 layers=self.layers,
                 game=game,
                 db=self.db,
+                policy=self.policy,
+                observer_model=self.observer_model,
+                budget=self.budget,
                 **kw,
             )
             self.sessions[session_id] = s

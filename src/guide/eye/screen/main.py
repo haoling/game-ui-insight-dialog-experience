@@ -1,29 +1,32 @@
 """画面の目: ``guide-eye-screen``。
 
-画面を撮り続け、変化があったフレームだけ画面分類にかけ、場面に入った瞬間に
-screen.classified を神経のハブ(WS)へ送る。今は Minecraft の死亡画面と、右上のトースト
-(種類は問わない)だけ。
-見つけた場所の切り抜きを載せて送り、何が書いてあるかは頭(VLM)が読む。
+何が写っているかは判断しない。やることは3つだけ:
+1. 一番手前のウィンドウを見張る(タイトル・プロセス名・位置。画素は読まない)。
+   変わったら window.focus を神経へ送る
+2. 神経から「撮ってよい」(capture.permit)が返ってきたウィンドウだけを撮る。
+   返事が来るまで・撮らないと言われたウィンドウ・裏に回ったウィンドウは撮らない。モニター全体は撮らない
+3. 撮った画像を前に送ったものと比べ、ウィンドウが変わった直後・大きく変わったとき・一定時間ごとに
+   screen.frame(縮小したウィンドウ全体と、変わった部分の切り抜き)を送る。
+   何をしているか、何が起きたかは神経の観察係(VLM)が読む
 
 設定(引数か環境変数):
-- ``--game`` / GUIDE_GAME: どのゲームの検出器を使うか(今は minecraft だけ)
-- ``--window`` / GUIDE_SCREEN_WINDOW: 撮るウィンドウのタイトルの一部(既定 Minecraft。Windows)。
-  ゲームのウィンドウの中身だけを、ゲームが一番手前にあるときだけ撮る。空にすると画面全体を撮る
-- ``--monitor`` / GUIDE_SCREEN_MONITOR: ``--window`` を空にしたときに撮るモニター(1 が主モニター)
-- ``--region`` / GUIDE_SCREEN_REGION: モニターの一部だけ撮る ``x,y,幅,高さ``
-- ``--fps`` / GUIDE_SCREEN_FPS: 1秒に何枚撮るか(既定 4)
+- ``--fps`` / GUIDE_SCREEN_FPS: 1秒に何回見張って撮るか(既定 2)
+- ``--min-interval`` / GUIDE_SCREEN_MIN_INTERVAL: 変化で送る間隔の下限(秒、既定 2)
+- ``--keyframe`` / GUIDE_SCREEN_KEYFRAME: 変化が無くても送る間隔(秒、既定 30)
+- ``--change`` / GUIDE_SCREEN_CHANGE: 「変わった」とみなす差(0〜1、既定 0.03)
 - ``--hub`` / GUIDE_HUB_URL、``--session`` / GUIDE_SESSION: ログの目と同じ
-- ``--save DIR`` / GUIDE_SCREEN_SAVE: 場面に入ったフレームをPNGで保存する(画面カタログの例画像集め)
-- ``--dry-run``: 送らずに、出すはずの screen.classified を1行ずつ表示する
-- ``--replay PATH``: 画像のフォルダ(か1枚)を順に分類して、各画像の判定と手がかりを表示する。
-  Minecraft で F2 を押して撮ったスクリーンショットで、検出器が正しく見えるかを確かめる用
+- ``--save DIR`` / GUIDE_SCREEN_SAVE: 送ったフレームをPNGで保存する(観察係の試験用の例を集める)
+- ``--dry-run``: 送らずに、出すはずの封筒を1行ずつ表示する(画像は省く)。撮ってよいかは
+  神経の代わりにこの場の決まり(GUIDE_CAPTURE_ALLOW など。システムモデルには聞かない)で決める
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
+import io
 import json
 import logging
 import os
@@ -36,272 +39,311 @@ from typing import Any
 
 from guide.dotenv import load_dotenv
 from guide.eye.link import put_dropping_oldest, send_forever, source_for
-from guide.eye.screen.capture import Capture, ImageFiles, image_files, load_image
+from guide.eye.screen.capture import ForegroundWindow, Grabber, Watcher
 from guide.eye.screen.diff import FrameDiff
 from guide.eye.screen.frame import Frame, Image, RingBuffer
-from guide.eye.screen.scenes import Detection, Detector, SceneTracker
 from guide.protocol import Envelope
 
 log = logging.getLogger("guide.eye.screen")
 
 COMPONENT = "eye-screen"
-QUEUE_MAX = 100
-CATALOG = "builtin-1"
-"""画面カタログの版。検出器の値を変えたら上げる(trace でどの版が何を間違えたか追うため)。"""
-
-
-def detectors_for(game: str) -> list[Detector]:
-    if game == "minecraft":
-        from guide.eye.screen.minecraft import detectors
-
-        return detectors()
-    raise ValueError(f"no screen detectors for game {game!r}")
-
-
-def classify(detectors: Sequence[Detector], image: Image) -> list[tuple[Detection, bool]]:
-    out: list[tuple[Detection, bool]] = []
-    for d in detectors:
-        det = d.detect(image)
-        out.append((det, det.confidence >= d.threshold))
-    return out
-
-
-class ScreenEye:
-    """撮る → リングバッファ → 差分 → 分類 → 場面の出入り → 封筒。ネットワークは触らない。"""
-
-    def __init__(
-        self,
-        capture: Capture,
-        detectors: Sequence[Detector],
-        *,
-        game: str,
-        session_id: str,
-        source: str,
-        ring: RingBuffer,
-        diff: FrameDiff | None = None,
-        tracker: SceneTracker | None = None,
-        save_dir: Path | None = None,
-        now: Callable[[], datetime] = lambda: datetime.now(UTC),
-    ) -> None:
-        self.capture = capture
-        self.detectors = list(detectors)
-        self._by_scene = {d.scene: d for d in self.detectors}
-        self.game = game
-        self.session_id = session_id
-        self.source = source
-        self.ring = ring
-        self.diff = diff or FrameDiff()
-        self.tracker = tracker or SceneTracker()
-        self.save_dir = save_dir
-        self.now = now
-        self.frames = 0
-        self.classified = 0
-        self._last: list[tuple[Detection, bool]] = []
-
-    def tick(self) -> list[Envelope] | None:
-        """1枚撮って処理する。撮れなくなったら None。"""
-        image = self.capture.grab()
-        if image is None:
-            return None
-        if image.size == 0:
-            return []  # 今は見るものが無い(ゲームが裏にいるなど)
-        frame = self.ring.add(self.now(), image)
-        self.frames += 1
-        change = self.diff.update(image)
-        if change.changed:
-            self.classified += 1
-            self._last = classify(self.detectors, image)
-        # 変化が無ければ前の分類結果をそのまま使う(止まった画面も「続いている」と数える)
-        entered = self.tracker.update(self._last)
-        return [self._envelope(frame, det) for det in entered]
-
-    def _envelope(self, frame: Frame, det: Detection) -> Envelope:
-        ref = self.ring.ref(frame)
-        d = self._by_scene[det.scene]
-        payload: dict[str, Any] = {
-            "frame_ref": ref,
-            "scene": det.scene,
-            "confidence": round(det.confidence, 3),
-            "auto_read": d.auto_read,
-            "notify": d.notify,
-            "data": det.data,
-            "frame_size": [frame.width, frame.height],
-            "catalog": CATALOG,
-            "cues": {k: round(v, 3) for k, v in det.cues.items()},
-        }
-        if det.roi is not None:
-            payload["roi"] = list(det.roi)
-            payload["image"] = crop_data_uri(frame.image, det.roi)
-        if self.save_dir is not None:
-            payload["saved"] = str(self._save(frame, det))
-        return Envelope(
-            type="screen.classified",
-            ts=frame.ts,
-            source=self.source,
-            session_id=self.session_id,
-            game=self.game,
-            payload=payload,
-        )
-
-    def _save(self, frame: Frame, det: Detection) -> Path:
-        from PIL import Image as PILImage
-
-        assert self.save_dir is not None
-        folder = self.save_dir / det.scene
-        folder.mkdir(parents=True, exist_ok=True)
-        stem = f"{frame.ts.strftime('%Y%m%d-%H%M%S')}-{frame.seq}"
-        path = folder / f"{stem}.png"
-        PILImage.fromarray(frame.image).save(path)
-        meta = {
-            "scene": det.scene,
-            "confidence": det.confidence,
-            "cues": det.cues,
-            "data": det.data,
-            "roi": det.roi,
-            "catalog": CATALOG,
-        }
-        (folder / f"{stem}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
-        return path
-
-
+QUEUE_MAX = 30
+IMAGE_MAX_WIDTH = 1280
 CROP_MAX_WIDTH = 640
+_UNSENT = "\0unsent"
 
 
-def crop_data_uri(image: Image, roi: tuple[int, int, int, int]) -> str:
-    """roi を切り抜いて縮め、JPEG の data URI にする。頭(VLM)に見せる用。
-
-    フレームの本体は目に置いたままにする決まりだが、切り抜きは小さい(数十KB)ので
-    封筒に載せる。これで目と神経のあいだに画像の取り寄せの仕組みが要らない。
-    """
-    import base64
-    import io
-
+def to_data_uri(image: Image, max_width: int, quality: int = 80) -> str:
+    """縮めて JPEG の data URI にする。フレームの本体は目に置いたまま、これだけ封筒に載せる。"""
     from PIL import Image as PILImage
 
-    x, y, w, h = roi
-    im = PILImage.fromarray(image[y : y + h, x : x + w])
-    if im.width > CROP_MAX_WIDTH:
+    im = PILImage.fromarray(image)
+    if im.width > max_width:
         im = im.resize(
-            (CROP_MAX_WIDTH, max(1, round(im.height * CROP_MAX_WIDTH / im.width))),
+            (max_width, max(1, round(im.height * max_width / im.width))),
             PILImage.Resampling.LANCZOS,
         )
     buf = io.BytesIO()
-    im.save(buf, format="JPEG", quality=85)
+    im.save(buf, format="JPEG", quality=quality)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class ScreenEye:
+    """見張る → 撮ってよいか聞く → 撮る → 差分 → 封筒。ネットワークは触らない。"""
+
+    def __init__(
+        self,
+        watcher: Watcher,
+        grab: Grabber,
+        *,
+        session_id: str,
+        source: str,
+        ring: RingBuffer,
+        min_interval: float = 2.0,
+        keyframe_sec: float = 30.0,
+        change: float = 0.03,
+        local_policy: Callable[[ForegroundWindow], bool] | None = None,
+        save_dir: Path | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self.watcher = watcher
+        self._grab = grab
+        self.session_id = session_id
+        self.source = source
+        self.ring = ring
+        self.min_interval = min_interval
+        self.keyframe_sec = keyframe_sec
+        self.diff = FrameDiff(threshold=change)
+        self.local_policy = local_policy
+        self.save_dir = save_dir
+        self.clock = clock
+        self.now = now
+        self.window: ForegroundWindow | None = None
+        self.allowed: bool | None = None
+        """None は返事待ち。"""
+        self._sent_key = _UNSENT
+        self._last_sent: float | None = None
+        self.frames_sent = 0
+
+    # ---- 神経とのやりとり ------------------------------------------------
+
+    def resync(self) -> None:
+        """つなぎ直した。神経は目の様子を知らないので、手前のウィンドウを送り直す。"""
+        self._sent_key = _UNSENT
+
+    def on_message(self, env: Envelope) -> None:
+        if env.type != "capture.permit":
+            return
+        p = env.payload
+        if self.window is None or p.get("key") != self.window.key:
+            return  # 前のウィンドウへの返事
+        self.allowed = bool(p.get("allow"))
+        self._last_sent = None
+        self.diff.reset()
+        log.info(
+            "capture %s: %s (%s)",
+            "allowed" if self.allowed else "denied",
+            self.window.title,
+            p.get("reason"),
+        )
+
+    # ---- 1回分 -----------------------------------------------------------
+
+    def tick(self) -> list[Envelope]:
+        out: list[Envelope] = []
+        win = self.watcher.foreground()
+        key = win.key if win is not None else ""
+        if key != self._sent_key:
+            self._sent_key = key
+            self.window = win
+            self.allowed = None
+            self._last_sent = None
+            self.diff.reset()
+            out.append(self._focus(win))
+            if self.local_policy is not None and win is not None:
+                self.allowed = self.local_policy(win)
+        if win is None or not self.allowed or not win.visible:
+            return out
+        try:
+            image = self._grab(win.area)
+        except Exception as e:  # BitBlt のタイムアウトなど。落ちずに次の回へ
+            log.warning("capture failed: %r", e)
+            return out
+        if image.size == 0:
+            return out
+        t = self.clock()
+        change = self.diff.against(image)
+        if self._last_sent is None:
+            reason = "new_window"
+        elif t - self._last_sent >= self.min_interval and change.changed:
+            reason = "change"
+        elif t - self._last_sent >= self.keyframe_sec:
+            reason = "keyframe"
+        else:
+            return out
+        self.diff.accept(image)
+        self._last_sent = t
+        frame = self.ring.add(self.now(), image)
+        out.append(self._frame(win, frame, reason, change.score, change.roi))
+        return out
+
+    def _envelope(
+        self, type_: Any, payload: dict[str, Any], ts: datetime | None = None
+    ) -> Envelope:
+        return Envelope(
+            type=type_,
+            ts=ts or self.now(),
+            source=self.source,
+            session_id=self.session_id,
+            payload=payload,
+        )
+
+    def _focus(self, win: ForegroundWindow | None) -> Envelope:
+        if win is None:
+            return self._envelope("window.focus", {"key": "", "none": True})
+        return self._envelope(
+            "window.focus",
+            {
+                "key": win.key,
+                "title": win.title,
+                "process": win.process,
+                "size": [win.width, win.height],
+                "minimized": win.minimized,
+            },
+        )
+
+    def _frame(
+        self,
+        win: ForegroundWindow,
+        frame: Frame,
+        reason: str,
+        score: float,
+        roi: tuple[float, float, float, float] | None,
+    ) -> Envelope:
+        payload: dict[str, Any] = {
+            "window": {"key": win.key, "title": win.title, "process": win.process},
+            "frame_ref": self.ring.ref(frame),
+            "reason": reason,
+            "score": round(score, 3),
+            "size": [frame.width, frame.height],
+            "image": to_data_uri(frame.image, IMAGE_MAX_WIDTH),
+        }
+        if reason == "change" and roi is not None and roi[2] * roi[3] < 0.5:
+            x, y = round(roi[0] * frame.width), round(roi[1] * frame.height)
+            w, h = round(roi[2] * frame.width), round(roi[3] * frame.height)
+            payload["roi"] = [x, y, w, h]
+            payload["crop"] = to_data_uri(frame.image[y : y + h, x : x + w], CROP_MAX_WIDTH, 85)
+        if self.save_dir is not None:
+            payload["saved"] = str(self._save(frame, payload))
+        self.frames_sent += 1
+        return self._envelope("screen.frame", payload, ts=frame.ts)
+
+    def _save(self, frame: Frame, payload: dict[str, Any]) -> Path:
+        from PIL import Image as PILImage
+
+        assert self.save_dir is not None
+        self.save_dir.mkdir(parents=True, exist_ok=True)
+        stem = f"{frame.ts.strftime('%Y%m%d-%H%M%S')}-{frame.seq}"
+        path = self.save_dir / f"{stem}.png"
+        PILImage.fromarray(frame.image).save(path)
+        meta = {k: v for k, v in payload.items() if k not in ("image", "crop")}
+        (self.save_dir / f"{stem}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
+        return path
 
 
 # ---- 実行 ------------------------------------------------------------------
 
 
-def replay(paths: list[Path], detectors: Sequence[Detector]) -> list[dict[str, Any]]:
-    """画像を1枚ずつ分類した結果(場面の出入りは見ない)。"""
-    rows: list[dict[str, Any]] = []
-    for path in paths:
-        image = load_image(path)
-        hits = classify(detectors, image)
-        rows.append(
-            {
-                "file": path.name,
-                "scenes": [det.scene for det, hit in hits if hit],
-                "detail": {
-                    det.scene: {
-                        "confidence": round(det.confidence, 3),
-                        "cues": {k: round(v, 3) for k, v in det.cues.items()},
-                        **({"data": det.data} if det.data else {}),
-                    }
-                    for det, _ in hits
-                },
-            }
-        )
-    return rows
+def _shown(env: Envelope) -> dict[str, Any]:
+    p = {k: v for k, v in env.payload.items() if k not in ("image", "crop")}
+    return {"type": env.type, **p}
 
 
-async def run(args: argparse.Namespace, capture: Capture | None = None) -> None:
-    detectors = detectors_for(args.game)
-    if capture is None:
-        capture = make_capture(args)
+def local_policy_from_env() -> Callable[[ForegroundWindow], bool]:
+    """--dry-run 用。神経と同じ決まりを、システムモデル抜きでこの場で使う。"""
+    from guide.observe.policy import CapturePolicy
+
+    policy = CapturePolicy.from_env(os.environ)
+
+    def decide(win: ForegroundWindow) -> bool:
+        d = policy.decide({"title": win.title, "process": win.process})
+        log.info("local policy: %s -> %s (%s)", win.title, d.allow, d.reason)
+        return bool(d.allow)
+
+    return decide
+
+
+async def run(
+    args: argparse.Namespace,
+    watcher: Watcher | None = None,
+    grab: Grabber | None = None,
+    *,
+    ticks: int | None = None,
+) -> ScreenEye:
+    close: Callable[[], None] = lambda: None  # noqa: E731
+    if watcher is None:
+        watcher = make_watcher()
+    if grab is None:
+        from guide.eye.screen.capture import mss_grabber
+
+        grab, close = mss_grabber()
     source = source_for(COMPONENT)
     eye = ScreenEye(
-        capture,
-        detectors,
-        game=args.game,
+        watcher,
+        grab,
         session_id=args.session,
         source=source,
         ring=RingBuffer(source.split("@", 1)[1], size=args.ring),
+        min_interval=args.min_interval,
+        keyframe_sec=args.keyframe,
+        change=args.change,
+        local_policy=local_policy_from_env() if args.dry_run else None,
         save_dir=Path(args.save) if args.save else None,
     )
     queue: asyncio.Queue[Envelope] = asyncio.Queue(QUEUE_MAX)
-    sender = None if args.dry_run else asyncio.create_task(send_forever(args.hub, COMPONENT, queue))
+    sender = None
+    if not args.dry_run:
+        sender = asyncio.create_task(
+            send_forever(
+                args.hub, COMPONENT, queue, on_message=eye.on_message, on_connect=eye.resync
+            )
+        )
     interval = 1.0 / max(0.1, args.fps)
     last_report = time.monotonic()
+    n = 0
     try:
-        while True:
+        while ticks is None or n < ticks:
+            n += 1
             started = time.monotonic()
-            envs = eye.tick()
-            if envs is None:
-                break
-            for env in envs:
-                p = env.payload
-                log.info("%s (%.2f) roi=%s", p["scene"], p["confidence"], p.get("roi"))
+            for env in eye.tick():
+                if env.type == "window.focus":
+                    log.info(
+                        "foreground: %s (%s)", env.payload.get("title"), env.payload.get("process")
+                    )
                 if args.dry_run:
-                    shown = {k: v for k, v in env.payload.items() if k != "image"}
-                    print(json.dumps(shown, ensure_ascii=False), flush=True)
+                    print(json.dumps(_shown(env), ensure_ascii=False), flush=True)
                 else:
                     put_dropping_oldest(queue, env)
             if started - last_report >= 60:
-                log.info("frames=%d classified=%d", eye.frames, eye.classified)
+                log.info("frames sent=%d", eye.frames_sent)
                 last_report = started
             await asyncio.sleep(max(0.0, interval - (time.monotonic() - started)))
         if sender is not None:
-            await queue.join()
+            await asyncio.wait_for(queue.join(), timeout=10)
     finally:
-        capture.close()
+        close()
         if sender is not None:
             sender.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await sender
+    return eye
 
 
-def make_capture(args: argparse.Namespace) -> Capture:
-    """既定はゲームのウィンドウだけを撮る(Windows)。
+def make_watcher() -> Watcher:
+    if sys.platform != "win32":
+        raise SystemExit("guide-eye-screen は今は Windows でだけ動く(手前のウィンドウの見張り)")
+    from guide.eye.screen.win32 import Win32Foreground
 
-    --window を空にするか --region を指定したら、モニターを撮る。
-    """
-    from guide.eye.screen.capture import MssCapture, WindowCapture, mss_grabber
-
-    if args.window and sys.platform == "win32" and args.region is None:
-        from guide.eye.screen.win32 import Win32WindowFinder
-
-        grab, close = mss_grabber()
-        cap = WindowCapture(Win32WindowFinder(args.window), grab)
-        cap.close = close  # type: ignore[method-assign]
-        log.info("watching the window whose title contains %r", args.window)
-        return cap
-    return MssCapture(monitor=args.monitor, region=args.region)
-
-
-def _region(text: str) -> tuple[int, int, int, int]:
-    parts = [int(p) for p in text.replace(" ", "").split(",")]
-    if len(parts) != 4:
-        raise argparse.ArgumentTypeError("region must be x,y,width,height")
-    return parts[0], parts[1], parts[2], parts[3]
+    return Win32Foreground()
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     env = os.environ.get
-    p = argparse.ArgumentParser(prog="guide-eye-screen", description="画面を見て神経へ送る目")
-    p.add_argument("--game", default=env("GUIDE_GAME", "minecraft"))
-    p.add_argument("--window", default=env("GUIDE_SCREEN_WINDOW", "Minecraft"))
-    p.add_argument("--monitor", type=int, default=int(env("GUIDE_SCREEN_MONITOR", "1")))
-    region = env("GUIDE_SCREEN_REGION")
-    p.add_argument("--region", type=_region, default=_region(region) if region else None)
-    p.add_argument("--fps", type=float, default=float(env("GUIDE_SCREEN_FPS", "4")))
+    p = argparse.ArgumentParser(
+        prog="guide-eye-screen", description="手前のウィンドウを見て神経へ送る目"
+    )
+    p.add_argument("--fps", type=float, default=float(env("GUIDE_SCREEN_FPS", "2")))
+    p.add_argument(
+        "--min-interval", type=float, default=float(env("GUIDE_SCREEN_MIN_INTERVAL", "2"))
+    )
+    p.add_argument("--keyframe", type=float, default=float(env("GUIDE_SCREEN_KEYFRAME", "30")))
+    p.add_argument("--change", type=float, default=float(env("GUIDE_SCREEN_CHANGE", "0.03")))
     p.add_argument("--ring", type=int, default=int(env("GUIDE_SCREEN_RING", "12")))
     p.add_argument("--hub", default=env("GUIDE_HUB_URL", "ws://127.0.0.1:8765"))
     p.add_argument("--session", default=env("GUIDE_SESSION", "main"))
     p.add_argument("--save", default=env("GUIDE_SCREEN_SAVE"))
     p.add_argument("--dry-run", action="store_true")
-    p.add_argument("--replay", metavar="PATH")
     return p.parse_args(argv)
 
 
@@ -312,17 +354,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         with contextlib.suppress(Exception):
             sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
     args = parse_args(argv)
-    if args.replay:
-        target = Path(args.replay)
-        paths = image_files(target) if target.is_dir() else [target]
-        for row in replay(paths, detectors_for(args.game)):
-            print(json.dumps(row, ensure_ascii=False), flush=True)
-        return
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(run(args))
 
 
-__all__ = ["ImageFiles", "ScreenEye", "main", "replay", "run"]
+__all__ = ["ScreenEye", "main", "run"]
 
 if __name__ == "__main__":
     main()

@@ -1,4 +1,4 @@
-"""フレームの差分。分類を回すかどうかの関門にする。
+"""フレームの差分。観察係に送るかどうかの目安にする(何が変わったかは判断しない)。
 
 画面を 16x9 のマスに分け、マスごとの平均の明るさの差を見る。全体の平均でなく
 「一番変わったマス」で判定するので、右上に小さく出るトーストのような変化も拾える。
@@ -49,11 +49,26 @@ class FrameDiff:
         self._prev: NDArray[np.float32] | None = None
         self._shape: tuple[int, ...] | None = None
 
+    def reset(self) -> None:
+        self._prev = None
+        self._shape = None
+
     def update(self, image: Image) -> Change:
+        """前の画像と比べ、この画像を次の比べる相手にする。"""
+        change = self.against(image)
+        self.accept(image)
+        return change
+
+    def accept(self, image: Image) -> None:
+        """比べる相手をこの画像にする(送ったフレームだけを相手にすれば、ゆっくりした変化もたまる)。"""
+        self._prev = _cells(image)
+        self._shape = image.shape
+
+    def against(self, image: Image) -> Change:
+        """比べる相手を変えずに比べる。"""
         cells = _cells(image)
-        prev, self._prev = self._prev, cells
+        prev = self._prev
         if prev is None or self._shape != image.shape:
-            self._shape = image.shape
             return Change(score=1.0, roi=(0.0, 0.0, 1.0, 1.0))
         d = np.abs(cells - prev)
         score = float(d.max())

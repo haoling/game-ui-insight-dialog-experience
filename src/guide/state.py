@@ -38,8 +38,6 @@ class StateStore:
     recent_limit: int = 20
     events: list[GameEventNote] = field(default_factory=list[GameEventNote])
     events_limit: int = 20
-    marks: dict[str, str] = field(default_factory=dict[str, str])
-    """神経の内部用の印(例: 最後に死亡を数えた時刻)。頭には見せない。"""
 
     def remember(self, role: Role, text: str) -> None:
         self.recent.append(Exchange(role, text))
@@ -87,7 +85,6 @@ class StateStore:
                 {"ts": n.ts, "kind": n.kind, "text": n.text, "notable": n.notable}
                 for n in self.events
             ],
-            "marks": self.marks,
         }
 
     @classmethod
@@ -97,7 +94,6 @@ class StateStore:
             goal=data.get("goal"),
             facts=dict(data.get("facts") or {}),
             progress=dict(data.get("progress") or {}),
-            marks={str(k): str(v) for k, v in dict(data.get("marks") or {}).items()},
         )
         recent = cast(list[dict[str, Any]], data.get("recent") or [])
         for r in recent:
