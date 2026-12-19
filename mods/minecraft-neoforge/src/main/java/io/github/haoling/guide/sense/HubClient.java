@@ -25,6 +25,7 @@ public final class HubClient implements AutoCloseable {
     private static final int QUEUE_LIMIT = 512;
 
     private final URI uri;
+    private final String token;
     private final Consumer<JsonObject> onEnvelope;
     private final Supplier<String> hello;
     private final Logger log;
@@ -34,9 +35,10 @@ public final class HubClient implements AutoCloseable {
     private volatile boolean running = true;
     private volatile WebSocket socket;
 
-    /** hello はつなぐたびに最初に送る名乗り(plugin.hello)。 */
-    public HubClient(URI uri, Logger log, Supplier<String> hello, Consumer<JsonObject> onEnvelope) {
+    /** hello はつなぐたびに最初に送る名乗り(plugin.hello)。token は神経の合言葉(空なら付けない)。 */
+    public HubClient(URI uri, String token, Logger log, Supplier<String> hello, Consumer<JsonObject> onEnvelope) {
         this.uri = uri;
+        this.token = token == null ? "" : token.trim();
         this.onEnvelope = onEnvelope;
         this.hello = hello;
         this.log = log;
@@ -61,7 +63,11 @@ public final class HubClient implements AutoCloseable {
         long backoffMs = 1000;
         while (running) {
             try {
-                WebSocket ws = http.newWebSocketBuilder().buildAsync(uri, new Listener()).get(10, TimeUnit.SECONDS);
+                WebSocket.Builder builder = http.newWebSocketBuilder();
+                if (!token.isEmpty()) {
+                    builder.header("Authorization", "Bearer " + token);
+                }
+                WebSocket ws = builder.buildAsync(uri, new Listener()).get(10, TimeUnit.SECONDS);
                 ws.sendText(hello.get(), true).get(10, TimeUnit.SECONDS);
                 socket = ws;
                 log.info("[guide_sense] connected to hub {}", uri);

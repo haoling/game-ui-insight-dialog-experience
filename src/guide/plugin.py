@@ -22,6 +22,7 @@ import contextlib
 import inspect
 import json
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -60,8 +61,11 @@ class Plugin:
         sense: bool = False,
         eye: str | None = None,
         queue_max: int = 256,
+        token: str | None = None,
     ) -> None:
         """component はハブのWSのパス(``/ws/<component>``)。つないでいる中で一意にする。
+
+        token は神経の合言葉。省くと環境変数 GUIDE_TOKEN を使う(どちらも無ければ付けない)。
 
         sense=True で感覚器、eye に呼び名を渡すと目(``frame`` で画像を送る)として名乗る。
         """
@@ -69,6 +73,7 @@ class Plugin:
         self.component = component
         self.hub = hub.rstrip("/")
         self.session = session
+        self.token = token if token is not None else (os.environ.get("GUIDE_TOKEN") or None)
         self.version = version
         self.game_id = game_id
         self.game_name = game_name
@@ -224,7 +229,8 @@ class Plugin:
         url = f"{self.hub}/ws/{self.component}?session={self.session}"
         while True:
             try:
-                async with connect(url) as ws:
+                headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+                async with connect(url, additional_headers=headers) as ws:
                     log.info("connected to %s as %s", self.hub, self.component)
                     delay = 1.0
                     await ws.send(json.dumps({**self.hello(), "session_id": self.session}))

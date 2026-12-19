@@ -6,6 +6,7 @@
 - GUIDE_RECORD_DIR(指定するとイベントをJSONLに記録する)
 - GUIDE_DB(状態ストアのSQLiteファイル。既定 guide.db。Dockerでは /data/guide.db)
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
+- GUIDE_TOKEN(合言葉。設定すると、知っているものだけがつなげる。別のPCからつなぐときに使う)
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
 - 画面の観察係と「撮ってよいか」の設定は guide.observe.config.observe_from_env を参照
 - GUIDE_GATHER_SEC(ゲームのイベントをまとめて待つ秒数。既定 3。0 ですぐ頭を呼ぶ)
@@ -19,6 +20,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import socket
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -78,11 +80,46 @@ def turn_from_env() -> TurnConfig:
     return TurnConfig(gather_sec=float(os.environ.get("GUIDE_GATHER_SEC") or DEFAULT_GATHER_SEC))
 
 
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def lan_address() -> str | None:
+    """このPCの同じネットワーク向けのアドレス(分からなければ None)。
+
+    UDPの connect は経路を選ぶだけで、実際には何も送らない。
+    """
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.connect(("192.0.2.1", 9))
+        addr = str(s.getsockname()[0])
+        if not addr.startswith("127."):
+            return addr
+    return None
+
+
+def announce(host: str, port: int, token: str | None) -> None:
+    """どこから開けるかと、合言葉なしで外に開いていないかを知らせる。"""
+    if host in LOOPBACK:
+        log.info("ダッシュボード: http://127.0.0.1:%d/dashboard(このPCからだけ)", port)
+        return
+    shown = host if host not in ("0.0.0.0", "::", "") else (lan_address() or "<このPCのアドレス>")
+    q = "?token=<合言葉>" if token else ""
+    log.info("ダッシュボード: http://%s:%d/dashboard%s", shown, port, q)
+    log.info("目・Mod・プラグインの接続先: ws://%s:%d", shown, port)
+    if not token:
+        log.warning(
+            "GUIDE_TOKEN が空のまま %s で待ち受けています。同じネットワークの誰でも"
+            "ダッシュボードや画面に触れられます。"
+            "別のPCからつなぐなら GUIDE_TOKEN を設定してください",
+            host,
+        )
+
+
 def main() -> None:
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     host = os.environ.get("GUIDE_HOST", "127.0.0.1")
     port = int(os.environ.get("GUIDE_PORT", "8765"))
+    token = os.environ.get("GUIDE_TOKEN") or None
     record_dir = os.environ.get("GUIDE_RECORD_DIR")
     recorder = None
     if record_dir:
@@ -110,7 +147,8 @@ def main() -> None:
         observer_hints=os.environ.get("GUIDE_OBSERVER_HINTS", "1").lower()
         not in ("0", "false", "no", "off"),
     )
-    app = create_app(hub, debug=debug, sessions=sessions)
+    app = create_app(hub, debug=debug, sessions=sessions, token=token)
+    announce(host, port, token)
     try:
         # uvicorn は止めた後に Ctrl+C を投げ直すので、uvicorn.run と同じく握りつぶす
         with contextlib.suppress(KeyboardInterrupt):

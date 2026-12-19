@@ -30,6 +30,7 @@ Minecraft 1.21.1 / NeoForge 21.1。別の版で使うときは `gradle.propertie
 | `hub.enabled` | `true` | ハブへ送る。正解の評価中は `false` にして、頭や状態ストアに流さない |
 | `hub.url` | `ws://127.0.0.1:8765/ws/mod` | ハブのWebSocket。神経を別のマシンで動かすならそのアドレス |
 | `hub.sessionId` | `main` | 送り先のセッション |
+| `hub.token` | 空 | 神経の合言葉(`GUIDE_TOKEN`)。神経に設定してあるときだけ同じものを書く |
 | `hub.host` | 空(PCのホスト名) | 封筒の `source`(`mod@ホスト`) |
 | `hub.chatPrefix` | `]` | この文字列から始めたチャットは、サーバーに送らずGUIDEに話しかける(空なら `/guide` だけ) |
 | `hub.stateIntervalTicks` | `20`(1秒) | プレイヤーの状態を送る最短間隔。変わったときだけ送る(頭の見張りが値の通り過ぎに気づけるよう短め) |

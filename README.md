@@ -31,6 +31,7 @@
 | --- | --- | --- |
 | `GUIDE_HOST` | `127.0.0.1`(Dockerでは `0.0.0.0`) | 待ち受けるアドレス |
 | `GUIDE_PORT` | `8765` | 待ち受けるポート |
+| `GUIDE_TOKEN` | 未設定 | 合言葉。設定すると、知っているものだけがつなげる(`/healthz` を除く)。別のPCからつなぐときは設定する |
 | `GUIDE_RECORD_DIR` | 未設定(Dockerでは `/data/recordings`) | 指定するとイベントをJSONLに記録する |
 | `GUIDE_DB` | `guide.db`(Dockerでは `/data/guide.db`) | 状態ストアのSQLiteファイル。神経を再起動しても続きから始まる |
 | `GUIDE_ENV_FILE` | `.env` | 起動時に読む `.env` の場所 |
@@ -49,6 +50,38 @@ OpenRouterで試す例:
 ```sh
 GUIDE_DEBUG=1 GUIDE_HEAD=openai GUIDE_HEAD_API_KEY=sk-or-... GUIDE_HEAD_MODEL=google/gemini-2.5-flash uv run guide-nerve
 ```
+
+## 目・口・神経を別のPCで動かす
+
+神経・目(ログの目、画面の目、Mod)・ダッシュボードは、すべてネットワーク越しにつながります。ゲームPCで動かすのは目とModだけにして、神経は別のPC(自宅サーバ、別のWindows、Docker、k8s)に置けます。チャットの画面(ダッシュボード)は、どのPCのブラウザからでも神経のアドレスを開けば使えます。
+
+神経のPC:
+
+```sh
+# .env に書いてもよい。合言葉は長めの適当な文字列にする
+GUIDE_HOST=0.0.0.0 GUIDE_TOKEN=好きな合言葉 uv run guide-nerve
+```
+
+起動すると、ほかのPCから開くアドレスがログに出ます。`GUIDE_HOST=0.0.0.0` で `GUIDE_TOKEN` が空のときは警告が出ます(同じネットワークの誰でも、ダッシュボードやゲーム画面のフレームを見たり、頭を呼んで課金したりできてしまうため)。Docker(`docker compose up -d`)は最初から `0.0.0.0` で待ち受けるので、`.env` に `GUIDE_TOKEN` だけ書きます。Windows で動かすときは、初回にファイアウォールの許可を聞かれたら「プライベート ネットワーク」を許可します。
+
+ゲームPC(目):
+
+```sh
+# 神経のアドレスと同じ合言葉を渡す。ゲームPCの .env に書いておけば毎回は要らない
+uv run guide-eye-minecraft --hub ws://192.168.1.10:8765 --token 好きな合言葉
+uv run --extra screen guide-eye-screen --hub ws://192.168.1.10:8765 --token 好きな合言葉
+```
+
+Mod は `config/guide_sense-client.toml` の `hub.url` を `ws://192.168.1.10:8765/ws/mod`、`hub.token` を同じ合言葉にします。
+
+チャットの画面(どのPCのブラウザからでも):
+
+1. `http://192.168.1.10:8765/dashboard?token=好きな合言葉` を一度開く
+2. 合言葉はブラウザのクッキーに入り、アドレス欄からは消えます。そのブラウザでは次から `http://192.168.1.10:8765/dashboard` だけで開けます
+
+- 自宅の外から使うなら、神経をそのまま公開せず、HTTPSのリバースプロキシ(Traefik など)の後ろに置いて `wss://` でつなぎます。合言葉は暗号化されずに流れるので、`ws://` は家のネットワークの中だけにします
+- 画面の目は、ゲームPCで開いたダッシュボードを撮りません(タイトルで見分けるので、神経がどのPCにあっても同じです)
+- 目とModは同じゲームPCの時計で時刻を付けるので、神経のPCと時計が少しずれていても、出来事の前後関係はくずれません
 
 ## Minecraft のログを流す
 

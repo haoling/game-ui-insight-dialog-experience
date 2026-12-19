@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ValidationError
 
+from guide.hub.auth import TokenGuard
 from guide.hub.core import Hub
 from guide.hub.observe import ObserverQueue, snapshot
 from guide.protocol import Envelope, EventType
@@ -51,7 +52,15 @@ class Say(BaseModel):
     game: str | None = None
 
 
-def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None = None) -> FastAPI:
+def create_app(
+    hub: Hub,
+    *,
+    debug: bool = False,
+    sessions: SessionManager | None = None,
+    token: str | None = None,
+) -> FastAPI:
+    """token を渡すと、/healthz 以外は合言葉を知っているものだけがつなげる(guide.hub.auth)。"""
+
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         yield
@@ -59,6 +68,8 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
             await sessions.aclose()
 
     app = FastAPI(title="GUIDE nerve hub", lifespan=lifespan)
+    if token:
+        app.add_middleware(TokenGuard, token=token)
     default_session = DEBUG_SESSION if debug else MAIN_SESSION
 
     METER.listener = hub.emit

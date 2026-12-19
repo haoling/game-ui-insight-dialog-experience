@@ -8,6 +8,7 @@ latest.log を追いかけて、分かる行を game.log イベントにして�
   過去のログ(``2026-12-18-1.log.gz`` など)も渡せる。そのときは先頭から全部読んで終わる
 - ``--hub`` / GUIDE_HUB_URL: 神経のWS(既定 ws://127.0.0.1:8765)
 - ``--session`` / GUIDE_SESSION: session_id(既定 main)
+- ``--token`` / GUIDE_TOKEN: 神経の合言葉(神経に設定してあるときだけ)
 - ``--from-start``: 今あるログも先頭から送る(既定は起動後に増えた分だけ)
 - ``--dry-run``: 送らずに、変換結果を1行ずつ表示する(自分のログで読み方を確かめる用)
 - ``--once``: 今あるところまで読んだら終わる(``--dry-run --from-start --once`` で既存ログを確認)
@@ -86,7 +87,7 @@ async def run(args: argparse.Namespace) -> None:
     if args.dry_run:
         await producer
         return
-    sender = asyncio.create_task(send_forever(args.hub, COMPONENT, queue))
+    sender = asyncio.create_task(send_forever(args.hub, COMPONENT, queue, token=args.token))
     try:
         await producer
         if args.once:
@@ -105,6 +106,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--log", default=log_path)
     p.add_argument("--hub", default=os.environ.get("GUIDE_HUB_URL", "ws://127.0.0.1:8765"))
     p.add_argument("--session", default=os.environ.get("GUIDE_SESSION", "main"))
+    p.add_argument(
+        "--token",
+        default=os.environ.get("GUIDE_TOKEN") or None,
+        help="神経の合言葉(GUIDE_TOKEN)。神経に設定してあるときだけ要る",
+    )
     p.add_argument("--from-start", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--once", action="store_true")

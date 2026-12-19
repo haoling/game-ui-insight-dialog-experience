@@ -17,7 +17,8 @@
 - ``--min-interval`` / GUIDE_SCREEN_MIN_INTERVAL: 変化で送る間隔の下限(秒、既定 2)
 - ``--keyframe`` / GUIDE_SCREEN_KEYFRAME: 変化が無くても送る間隔(秒、既定 30)
 - ``--change`` / GUIDE_SCREEN_CHANGE: 「変わった」とみなす差(0〜1、既定 0.03)
-- ``--hub`` / GUIDE_HUB_URL、``--session`` / GUIDE_SESSION: ログの目と同じ
+- ``--hub`` / GUIDE_HUB_URL、``--session`` / GUIDE_SESSION、``--token`` / GUIDE_TOKEN:
+  ログの目と同じ
 - ``--save DIR`` / GUIDE_SCREEN_SAVE: 送ったフレームをPNGで保存する(観察係の試験用の例を集める)
 - ``--dry-run``: 送らずに、出すはずの封筒を1行ずつ表示する(画像は省く)。撮ってよいかは
   神経の代わりにこの場の決まり(GUIDE_CAPTURE_ALLOW など。システムモデルには聞かない)で決める
@@ -370,6 +371,7 @@ async def run(
                 on_message=eye.on_message,
                 on_connect=eye.resync,
                 hello=eye.hello,
+                token=args.token,
             )
         )
     interval = 1.0 / max(0.1, args.fps)
@@ -425,6 +427,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--ring", type=int, default=int(env("GUIDE_SCREEN_RING", "12")))
     p.add_argument("--hub", default=env("GUIDE_HUB_URL", "ws://127.0.0.1:8765"))
     p.add_argument("--session", default=env("GUIDE_SESSION", "main"))
+    p.add_argument(
+        "--token",
+        default=env("GUIDE_TOKEN", "") or None,
+        help="神経の合言葉(GUIDE_TOKEN)。神経に設定してあるときだけ要る",
+    )
     p.add_argument("--save", default=env("GUIDE_SCREEN_SAVE"))
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
