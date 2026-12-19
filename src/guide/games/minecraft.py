@@ -196,6 +196,8 @@ class MinecraftRules:
                     facts["in_world"] = True
             case "world.stop":
                 facts["in_world"] = False
+                # ワールドを出るときの読み込み画面が残らないように(Modの screen.open)
+                facts["screen"] = None
             case "player.left":
                 if data.get("player") == me:
                     facts["in_world"] = False

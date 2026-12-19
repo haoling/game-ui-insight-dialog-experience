@@ -118,3 +118,14 @@ def test_state_at_gives_up_when_recording_paused() -> None:
     last = max(e.ts for e in truth.envelopes if e.payload["kind"] == "player.state")
     assert truth.state_at(last + timedelta(seconds=10)) is None
     assert truth.state_at(last + timedelta(seconds=10), max_age=None) is not None
+
+
+def test_leaving_the_world_clears_the_screen() -> None:
+    rules = MinecraftRules()
+    store = StateStore(game="minecraft")
+    store.apply(
+        rules.reduce(store, {"kind": "screen.open", "data": {"class": "a.ProgressScreen"}}).update
+    )
+    store.apply(rules.reduce(store, {"kind": "world.stop", "data": {}}).update)
+    assert store.facts["screen"] is None
+    assert store.facts["in_world"] is False
