@@ -244,12 +244,12 @@ async def test_turn_taps_show_transitions() -> None:
 
 async def test_unknown_tool_calls_are_dropped_with_a_note() -> None:
     head = FakeHead(
-        replies=['{"speak": false, "tool_calls": [{"name": "read_screen", "arguments": {}}]}']
+        replies=['{"speak": false, "tool_calls": [{"name": "fly_to_the_moon", "arguments": {}}]}']
     )
     rig = Rig(head)
     await rig.say("画面読んで")
     notes = [t for t in rig.taps if t["kind"] == "note"]
-    assert "read_screen" in notes[0]["text"]
+    assert "fly_to_the_moon" in notes[0]["text"]
     assert rig.types().count("head.invoke") == 1
     assert rig.phase() == "idle"
     await rig.close()

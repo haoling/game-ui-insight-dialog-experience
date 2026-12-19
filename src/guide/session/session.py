@@ -12,6 +12,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
@@ -31,7 +32,9 @@ from guide.observe import (
     is_news,
     window_key,
 )
+from guide.observe.observer import OBSERVER_SOURCE
 from guide.protocol import Envelope, EventType
+from guide.protocol.tools import READ_SCREEN
 from guide.state import GameEventNote, StateStore
 from guide.statedb import StateDB
 from guide.turn import (
@@ -77,6 +80,8 @@ MANUAL = "manual"
 """頼まれて撮ったフレームの reason。"""
 PLUGIN_WINDOW = "plugin:"
 """プラグインの目のフレームに付ける window.key の頭。"""
+READ_TIMEOUT_SEC = 90.0
+"""頭の read_screen に、この秒数たっても観察係の答えが無ければ失敗として返す。"""
 HINT_EVENTS = 5
 HINT_EVENTS_WITHIN_SEC = 120.0
 """観察係に添える、Modやログの最近の出来事(何件、何秒前まで)。"""
@@ -157,6 +162,15 @@ def _move_sensed_facts(store: StateStore) -> None:
     store.facts["sensed"] = {rules.display_name: old}
 
 
+@dataclass
+class _Read:
+    """頭の read_screen で、観察係の答えを待っているもの。"""
+
+    call: Envelope
+    question: str
+    timer: asyncio.Task[None]
+
+
 class Session:
     def __init__(
         self,
@@ -174,6 +188,7 @@ class Session:
         budget: Budget | None = None,
         turn: TurnConfig | None = None,
         observer_hints: bool = True,
+        read_timeout: float = READ_TIMEOUT_SEC,
     ) -> None:
         self.session_id = session_id
         self.hub = hub
@@ -204,6 +219,9 @@ class Session:
         self.observer_hints = observer_hints
         """観察係にModやログの値を見せるか。観察係だけの精度を測るときは切る。"""
         self._timers: set[asyncio.Task[None]] = set()
+        self.read_timeout = read_timeout
+        self._reads: dict[str, _Read] = {}
+        """頭の read_screen で目に頼んで、観察係の答えを待っているもの(tool.call の id ごと)。"""
         self.game_names: dict[str, str] = {}
         """プラグインが名乗ったゲームIDと人向けの名前。プラグインが切れても名前を変えないよう覚えておく。"""
 
@@ -216,7 +234,8 @@ class Session:
     async def aclose(self) -> None:
         if self.observer is not None:
             await self.observer.aclose()
-        for t in (*self._timers, *self._asking, self._head_task, self._task):
+        reads = [r.timer for r in self._reads.values()]
+        for t in (*self._timers, *self._asking, *reads, self._head_task, self._task):
             if t is not None:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -280,6 +299,11 @@ class Session:
             case "screen.observed":
                 if not await self._observed(env):
                     return
+            case "tool.result":
+                # 目が「撮れない」と自分で返した read_screen なら、もう観察係の答えは待たない
+                read = self._reads.pop(env.correlation_id or "", None)
+                if read is not None:
+                    read.timer.cancel()
             case _:
                 pass
         inp = to_input(env, self.clock())
@@ -488,8 +512,9 @@ class Session:
             )
 
     def _frame(self, env: Envelope) -> None:
-        plugin = self.hub.plugins.get(component_of(env.source))
-        if plugin is not None and plugin.eye is not None:
+        component = component_of(env.source)
+        plugin = self.hub.plugins.get(component)
+        if component != SCREEN_EYE and plugin is not None and plugin.eye is not None:
             self._plugin_frame(env, plugin)
             return
         w = self.window
@@ -499,7 +524,7 @@ class Session:
             return
         if self.observer is not None:
             group = w.get("group")
-            self.observer.offer(env, group, self.hints_for(group, env))
+            self.observer.offer(env, group, self.hints_for(group, env), self._question(env))
 
     def _plugin_frame(self, env: Envelope, plugin: PluginInfo) -> None:
         """プラグインの目(PC以外の画面など)のフレーム。
@@ -511,11 +536,19 @@ class Session:
         window = plugin_window(plugin)
         framed = env.model_copy(update={"payload": {**env.payload, "window": window}})
         group = plugin.game_name or plugin.eye
-        self.observer.offer(framed, group, self.hints_for(group, env))
+        self.observer.offer(framed, group, self.hints_for(group, env), self._question(env))
+
+    def _question(self, frame: Envelope) -> str | None:
+        """頭の read_screen に答えて撮られたフレームなら、その質問。"""
+        read = self._reads.get(frame.correlation_id or "")
+        return read.question if read is not None else None
 
     async def _observed(self, env: Envelope) -> bool:
         """観察係の答えを状態ストアに当てる。頭に声をかけさせるなら True。"""
         p = env.payload
+        read = self._reads.pop(str(p.get("requested_by") or ""), None)
+        if read is not None:
+            await self._answer_read(env, read)
         if not p.get("ok"):
             self.hub.emit(
                 {
@@ -533,8 +566,8 @@ class Session:
         elif w is None or w["key"] != key or not w["allow"]:
             return False  # 見ているあいだに別のウィンドウに変わった
         summary = str(p.get("summary") or "")
-        # 頼まれて見たものは、変化が無くても頭に渡す
-        notable = bool(p.get("notable")) or p.get("reason") == MANUAL
+        # 頼まれて見たものは、変化が無くても頭に渡す。頭の read_screen の分は答えを結果で渡した
+        notable = bool(p.get("notable")) or (p.get("reason") == MANUAL and read is None)
         db = self.db
         if db is not None and not db.add_event(env, "screen", notable, summary):
             return False  # 再送
@@ -638,19 +671,21 @@ class Session:
         """
         name = str(call.get("name") or "")
         owner = self.hub.plugins.tool_owner(name)
-        if owner is not None:
-            args = call.get("arguments")
-            req = cause.child(
-                "tool.call",
-                NERVE_SOURCE,
-                payload={
-                    "name": name,
-                    "arguments": args if isinstance(args, dict) else {},
-                    "invocation_id": inv,
-                },
-            )
-            if await self.hub.send_to(owner, req):
-                return
+        args = call.get("arguments")
+        req = cause.child(
+            "tool.call",
+            NERVE_SOURCE,
+            payload={
+                "name": name,
+                "arguments": args if isinstance(args, dict) else {},
+                "invocation_id": inv,
+            },
+        )
+        if name == READ_SCREEN:
+            await self._read_screen(owner, req)
+            return
+        if owner is not None and await self.hub.send_to(owner, req):
+            return
         self.hub.emit(
             {
                 "kind": "note",
@@ -658,6 +693,62 @@ class Session:
                 "text": f"持ち主のいないツール呼び出しを捨てました: {name}",
                 "invocation_id": inv,
             }
+        )
+
+    async def _read_screen(self, owner: str | None, req: Envelope) -> None:
+        """頭の read_screen。目に tool.call を送ると、目はその id を付けたフレームを返す。
+
+        観察係が頭の質問つきで見て、答えを tool.result にして返す(_answer_read)。
+        目も観察係も無ければ、その場で失敗を返す(頭はプレイヤーに伝えられる)。
+        """
+        args = cast(dict[str, Any], req.payload["arguments"])
+        question = str(args.get("question") or "")
+        if self.observer is None:
+            await self._read_failed(req, "観察係(画面を見るモデル)が設定されていない")
+            return
+        if owner is None or not await self.hub.send_to(owner, req):
+            await self._read_failed(req, "画面の目がつながっていない")
+            return
+        # 待ち切りの見張りは wait_idle で待たない(答えが来れば止まる)ので _timers に入れない
+        timer = asyncio.create_task(self._read_timeout(req), name="read-screen-timeout")
+        self._reads[req.id] = _Read(call=req, question=question, timer=timer)
+
+    async def _read_timeout(self, req: Envelope) -> None:
+        await asyncio.sleep(self.read_timeout)
+        if self._reads.pop(req.id, None) is not None:
+            await self._read_failed(req, "時間内に画面を見られなかった")
+
+    async def _read_failed(self, req: Envelope, error: str) -> None:
+        await self.hub.publish(
+            req.child(
+                "tool.result",
+                NERVE_SOURCE,
+                correlation_id=req.id,
+                payload={"name": READ_SCREEN, "ok": False, "error": error},
+            )
+        )
+
+    async def _answer_read(self, observed: Envelope, read: _Read) -> None:
+        """観察係の答えを、頭の read_screen の結果にする。"""
+        read.timer.cancel()
+        p = observed.payload
+        if not p.get("ok"):
+            await self._read_failed(read.call, f"観察係が失敗: {p.get('error')}")
+            return
+        result: dict[str, Any] = {
+            "question": read.question,
+            "answer": p.get("answer") or "",
+            "activity": p.get("activity"),
+            "game": p.get("game"),
+            "details": p.get("details") or {},
+        }
+        await self.hub.publish(
+            observed.child(
+                "tool.result",
+                OBSERVER_SOURCE,
+                correlation_id=read.call.id,
+                payload={"name": READ_SCREEN, "ok": True, "result": result},
+            )
         )
 
     async def _gather_later(self, cause: Envelope, seconds: float) -> None:

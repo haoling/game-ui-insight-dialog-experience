@@ -42,7 +42,9 @@ async def send_forever(
     *,
     on_message: Callable[[Envelope], None] | None = None,
     on_connect: Callable[[], None] | None = None,
+    hello: Callable[[], Envelope] | None = None,
 ) -> None:
+    """hello を渡すと、つなぐたびに最初にその封筒(plugin.hello)を送って名乗る。"""
     delay = 1.0
     first = True
     pending: Envelope | None = None  # 送りかけて切れたもの。つなぎ直したら最初に送る
@@ -54,6 +56,8 @@ async def send_forever(
                 if on_connect is not None and not first:
                     on_connect()  # つなぎ直した(初回はキューにあるものを送れば足りる)
                 first = False
+                if hello is not None:
+                    await ws.send(hello().model_dump_json())
                 reader = asyncio.create_task(_read(ws, on_message))
                 try:
                     while True:

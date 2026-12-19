@@ -253,3 +253,94 @@ async def test_look_request_without_the_screen_eye_is_noted() -> None:
     await mgr.wait_idle()
     assert any("画面の目がつながっていない" in str(n.get("text")) for n in notes)
     await mgr.aclose()
+
+
+def read_screen_reply(question: str) -> str:
+    return json.dumps(
+        {
+            "speak": False,
+            "message": "",
+            "tool_calls": [{"name": "read_screen", "arguments": {"question": question}}],
+            "state_update": {},
+        }
+    )
+
+
+SAID = json.dumps({"speak": True, "message": "ハート3つだよ", "tool_calls": [], "state_update": {}})
+
+
+async def talk_to(hub, text: str) -> None:
+    for t, p in (("ptt.down", {}), ("ptt.up", {}), ("stt.final", {"text": text})):
+        await hub.publish(
+            Envelope.model_validate(
+                {"type": t, "source": "keyboard@x", "session_id": "main", "payload": p}
+            )
+        )
+
+
+async def test_head_reads_the_screen_through_the_screen_eye() -> None:
+    """頭が read_screen → 目(eye-screen が名乗ったツール)が1枚撮る → 観察係が質問つきで見る
+    → 答えが tool.result で頭に届く。"""
+    answers = [
+        observation(summary="ワールドに入った"),
+        observation(activity="洞窟を探索中", answer="ハートは3つ残っている"),
+    ]
+    hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick = await setup(answers=answers)
+    head._replies = [read_screen_reply("体力はいくつ?"), SAID]
+    await hub.publish(eye.hello())
+    await tick()  # 撮ってよいと返る
+    await tick()  # 最初の1枚
+    assert len(vlm.calls) == 1
+    assert "read_screen" in "".join(t.name for t in hub.plugins.tools())
+    await talk_to(hub, "体力どう?")
+    await mgr.wait_idle()
+    call = next(e for e in to_eye if e.type == "tool.call")
+    assert call.payload["name"] == "read_screen"
+    t[0] = 1.0
+    await tick()  # 変化が無くても撮る
+    assert len(vlm.calls) == 2
+    text = vlm.calls[1]["messages"][-1]["content"]
+    assert "送られた理由: manual" in text and "相棒からの質問: 体力はいくつ?" in text
+    assert len(head.calls) == 2
+    last = head.calls[1][-1]["content"]
+    assert "ハートは3つ残っている" in last
+    assert "requested" not in last
+    assert not mgr.sessions["main"]._reads
+
+
+async def test_read_screen_on_a_private_window_fails_at_once() -> None:
+    from guide.eye.screen.capture import ForegroundWindow
+
+    hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick = await setup()
+    head._replies = [read_screen_reply("何が見える?"), SAID]
+    eye.watcher = ScriptedWatcher(
+        [ForegroundWindow(9, "家計簿.xlsx - Excel", "EXCEL.EXE", 0, 0, 320, 180)]
+    )
+    await hub.publish(eye.hello())
+    await tick()  # 撮らないと返る
+    await talk_to(hub, "画面見て")
+    await mgr.wait_idle()
+    await tick()  # 撮らずに失敗を返す
+    assert vlm.calls == []
+    assert len(head.calls) == 2
+    assert "撮らない設定" in head.calls[1][-1]["content"]
+    assert not mgr.sessions["main"]._reads
+
+
+def test_screen_eye_names_itself_with_read_screen() -> None:
+    eye, _, _ = __import__("tests.test_screen_eye", fromlist=["make_eye"]).make_eye([GAME])
+    hello = eye.hello()
+    assert hello.type == "plugin.hello"
+    provides = hello.payload["provides"]
+    assert "label" in provides["eye"]
+    assert [t["name"] for t in provides["tools"]] == ["read_screen"]
+
+
+def test_python_plugin_eye_offers_read_screen_only_with_on_look() -> None:
+    from guide.plugin import Plugin
+
+    cam = Plugin("cam", component="cam", eye="カメラ")
+    assert "tools" not in cam.hello()["payload"]["provides"]
+    cam.on_look(lambda: None)
+    tools = cam.hello()["payload"]["provides"]["tools"]
+    assert [t["name"] for t in tools] == ["read_screen"]

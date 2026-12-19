@@ -8,6 +8,8 @@
 3. 撮った画像を前に送ったものと比べ、ウィンドウが変わった直後・大きく変わったとき・一定時間ごとに
    screen.frame(縮小したウィンドウ全体と、変わった部分の切り抜き)を送る。神経から「今すぐ1枚」
    (capture.request)が来たら、変化が無くても次の回に reason=manual で送る。
+   頭のツール read_screen も名乗っていて、tool.call が来たら同じく1枚撮って送る
+   (correlation_id にその tool.call の id を入れる。撮れなければ ok=false の tool.result を返す)
    何をしているか、何が起きたかは神経の観察係(VLM)が読む
 
 設定(引数か環境変数):
@@ -44,10 +46,12 @@ from guide.eye.screen.capture import ForegroundWindow, Grabber, Watcher
 from guide.eye.screen.diff import FrameDiff
 from guide.eye.screen.frame import Frame, Image, RingBuffer
 from guide.protocol import Envelope
+from guide.protocol.tools import READ_SCREEN, READ_SCREEN_TOOL
 
 log = logging.getLogger("guide.eye.screen")
 
 COMPONENT = "eye-screen"
+EYE_LABEL = "PCの手前のウィンドウ"
 QUEUE_MAX = 30
 IMAGE_MAX_WIDTH = 1280
 CROP_MAX_WIDTH = 640
@@ -106,7 +110,12 @@ class ScreenEye:
         self._sent_key = _UNSENT
         self._last_sent: float | None = None
         self._requested: str | None = None
-        """神経から「今すぐ1枚」(capture.request)が来ている。値は頼みの封筒の id。"""
+        """神経から「今すぐ1枚」(capture.request か read_screen の tool.call)が来ている。
+        値は頼みの封筒の id。"""
+        self._requested_tool: Envelope | None = None
+        """頼みが頭のツール(read_screen)なら、その tool.call。撮れなければ失敗を返す。"""
+        self._outbox: list[Envelope] = []
+        """次の tick で送る封筒(届いた頼みへの返事)。"""
         self.frames_sent = 0
 
     # ---- 神経とのやりとり ------------------------------------------------
@@ -115,10 +124,31 @@ class ScreenEye:
         """つなぎ直した。神経は目の様子を知らないので、手前のウィンドウを送り直す。"""
         self._sent_key = _UNSENT
 
+    def hello(self) -> Envelope:
+        """名乗り。目であることと、頭が呼べる read_screen を持っていること。"""
+        return self._envelope(
+            "plugin.hello",
+            {
+                "name": "GUIDE screen eye",
+                "provides": {"eye": {"label": EYE_LABEL}, "tools": [READ_SCREEN_TOOL]},
+            },
+        )
+
     def on_message(self, env: Envelope) -> None:
         if env.type == "capture.request":
-            self._requested = env.id
+            self._requested, self._requested_tool = env.id, None
             log.info("capture requested")
+            return
+        if env.type == "tool.call":
+            name = str(env.payload.get("name") or "")
+            if name != READ_SCREEN:
+                self._outbox.append(self._tool_failed(env, f"知らないツール: {name}"))
+                return
+            if self._requested_tool is not None:
+                # 前の頼みがまだ撮れていない。新しいほうに答え、前のほうには失敗を返す
+                self._outbox.append(self._tool_failed(self._requested_tool, "次の頼みに替えた"))
+            self._requested, self._requested_tool = env.id, env
+            log.info("read_screen requested: %s", env.payload.get("arguments"))
             return
         if env.type != "capture.permit":
             return
@@ -137,8 +167,19 @@ class ScreenEye:
 
     # ---- 1回分 -----------------------------------------------------------
 
+    def _tool_failed(self, call: Envelope, error: str) -> Envelope:
+        return Envelope(
+            type="tool.result",
+            ts=self.now(),
+            source=self.source,
+            session_id=call.session_id,
+            trace_id=call.trace_id,
+            correlation_id=call.id,
+            payload={"name": call.payload.get("name"), "ok": False, "error": error},
+        )
+
     def tick(self) -> list[Envelope]:
-        out: list[Envelope] = []
+        out, self._outbox = self._outbox, []
         win = self.watcher.foreground()
         key = win.key if win is not None else ""
         if key != self._sent_key:
@@ -153,7 +194,17 @@ class ScreenEye:
         if win is None or not self.allowed or not win.visible:
             if self._requested is not None:
                 log.info("capture request dropped: the window is not allowed or not visible")
-                self._requested = None
+                if self._requested_tool is not None:
+                    if win is None:
+                        error = "手前にウィンドウが無い"
+                    elif self.allowed is None:
+                        error = "手前の画面を撮ってよいか確かめている途中"
+                    elif not self.allowed:
+                        error = "手前の画面は撮らない設定になっている"
+                    else:
+                        error = "手前の画面が最小化か隠れていて撮れない"
+                    out.append(self._tool_failed(self._requested_tool, error))
+                self._requested, self._requested_tool = None, None
             return out
         try:
             image = self._grab(win.area)
@@ -165,6 +216,7 @@ class ScreenEye:
         t = self.clock()
         change = self.diff.against(image)
         request, self._requested = self._requested, None
+        self._requested_tool = None
         if request is not None:
             reason = "manual"  # 頼まれた。変化が無くても送る
         elif self._last_sent is None:
@@ -308,7 +360,12 @@ async def run(
     if not args.dry_run:
         sender = asyncio.create_task(
             send_forever(
-                args.hub, COMPONENT, queue, on_message=eye.on_message, on_connect=eye.resync
+                args.hub,
+                COMPONENT,
+                queue,
+                on_message=eye.on_message,
+                on_connect=eye.resync,
+                hello=eye.hello,
             )
         )
     interval = 1.0 / max(0.1, args.fps)
