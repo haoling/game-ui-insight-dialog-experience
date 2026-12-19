@@ -59,7 +59,7 @@ final class Sensor {
     private Set<String> doneAdvancements;
     private String player;
     private boolean inWorld;
-    private String chatPrefix = "";
+    private String chatPrefix = "]";
     private Screen currentScreen;
     private long lastDeathTick = Long.MIN_VALUE / 2;
 
@@ -285,16 +285,17 @@ final class Sensor {
                         })));
     }
 
-    /** チャット欄で chatPrefix(既定は空=使わない)から始めた文は、サーバーに送らずGUIDEに話しかける。 */
+    /** チャット欄で chatPrefix(既定 ])から始めた文は、サーバーに送らずGUIDEに話しかける。 */
     @SubscribeEvent
     public void onChatSend(ClientChatEvent event) {
-        String msg = event.getMessage();
-        if (chatPrefix.isEmpty() || !msg.startsWith(chatPrefix)) {
+        String body = ChatPrefix.strip(event.getMessage(), chatPrefix);
+        if (body == null) {
             return;
         }
         event.setCanceled(true);
-        talk(msg.substring(chatPrefix.length()));
+        talk(body);
     }
+
 
     /**
      * 話しかける。ダッシュボードの「話しかける」欄と同じく、PTT押下 → PTT離す → 文字起こし確定 の3つで送る。
