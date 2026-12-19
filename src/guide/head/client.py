@@ -173,8 +173,12 @@ class OpenAICompatHead:
         client: httpx.AsyncClient | None = None,
         meter: UsageMeter | None = None,
         cache: CacheMode = "auto",
+        reasoning: str | None = None,
     ) -> None:
         self.name = name
+        self.reasoning = reasoning
+        """考える量(OpenRouter の reasoning.effort。none / minimal / low / medium / high)。
+        None ならモデルの既定のまま。"""
         self.cache: CacheMode = cache
         """プロンプトキャッシュの指定(needs_cache_control)。"""
         self.session_id: str | None = (
@@ -243,6 +247,8 @@ class OpenAICompatHead:
         body: dict[str, Any] = {"model": self.model, "messages": with_images(messages, images)}
         if self.session_id:
             body["session_id"] = self.session_id
+        if self.reasoning:
+            body["reasoning"] = {"effort": self.reasoning}
         if self._structured and schema is not None:
             body["response_format"] = {
                 "type": "json_schema",
@@ -270,6 +276,17 @@ class OpenAICompatHead:
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
+
+
+def _reasoning(value: str | None) -> str | None:
+    v = (value or "").strip().lower()
+    if not v:
+        return None
+    if v not in REASONING_EFFORTS:
+        raise ValueError(f"GUIDE_HEAD_REASONING must be one of {REASONING_EFFORTS}, got {value!r}")
+    return v
+
 
 def _flag(value: str | None, default: bool) -> bool:
     if value is None or value == "":
@@ -294,6 +311,8 @@ def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRep
     - GUIDE_HEAD_STRUCTURED: 1(既定)で構造化出力を使う
     - GUIDE_SYSTEM_MODEL: 指定すると、同じ接続先のそのモデルを出力の補正に使う
     - GUIDE_HEAD_CACHE: auto(既定) / on / off。on で cache_control を必ず付ける(auto は Claude だけ)
+    - GUIDE_HEAD_REASONING: 頭の考える量(none / minimal / low / medium / high)。
+      空ならモデルの既定。OpenRouter の reasoning.effort として送る
     """
     e = os.environ if env is None else env
     kind = e.get("GUIDE_HEAD", "fake").lower()
@@ -312,6 +331,7 @@ def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRep
         model=model,
         structured=_flag(e.get("GUIDE_HEAD_STRUCTURED"), True),
         cache=_cache_mode(e.get("GUIDE_HEAD_CACHE")),
+        reasoning=_reasoning(e.get("GUIDE_HEAD_REASONING")),
     )
     repair: SystemRepair | None = None
     system_model = e.get("GUIDE_SYSTEM_MODEL")

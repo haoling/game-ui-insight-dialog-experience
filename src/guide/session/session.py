@@ -12,7 +12,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, cast
 
@@ -34,6 +34,7 @@ from guide.observe import (
     window_key,
 )
 from guide.observe.observer import OBSERVER_SOURCE
+from guide.pace import SET_OBSERVE_MODE, SET_OBSERVE_MODE_TOOL, Pace, PaceConfig, PaceError
 from guide.protocol import Envelope, EventType
 from guide.protocol.tools import READ_SCREEN
 from guide.state import GameEventNote, StateStore
@@ -164,6 +165,12 @@ BUILTIN_TOOLS = tuple(
     ToolSpec(str(t["name"]), str(t["description"]), dict(t["parameters"])) for t in WATCH_TOOLS
 )
 """神経が自分で持つツール(見張り)。"""
+PACE_TOOL = ToolSpec(
+    SET_OBSERVE_MODE,
+    str(SET_OBSERVE_MODE_TOOL["description"]),
+    dict(SET_OBSERVE_MODE_TOOL["parameters"]),
+)
+"""観察の頻度の切り替え(pace を渡したセッションだけ)。"""
 
 
 _OWN_FACTS = frozenset({"foreground", "foreground_game", "observed", "sensed"})
@@ -213,6 +220,7 @@ class Session:
         observer_hints: bool = True,
         read_timeout: float = READ_TIMEOUT_SEC,
         head_timeout: float = HEAD_TIMEOUT_SEC,
+        pace: PaceConfig | None = None,
     ) -> None:
         self.session_id = session_id
         self.hub = hub
@@ -253,6 +261,9 @@ class Session:
         """頭の read_screen で目に頼んで、観察係の答えを待っているもの(tool.call の id ごと)。"""
         self.game_names: dict[str, str] = {}
         """プラグインが名乗ったゲームIDと人向けの名前。プラグインが切れても名前を変えないよう覚えておく。"""
+        self.pace = Pace(pace) if pace is not None else None
+        """観察の頻度(低/高)。None なら切り替えない(観察係は予算の許すかぎり見る)。"""
+        self._apply_pace()
 
     # ---- 起動と停止 ------------------------------------------------------
 
@@ -308,6 +319,9 @@ class Session:
             self._flush()
 
     async def _handle(self, env: Envelope) -> None:
+        if self.pace is not None and (expired := self.pace.expire(self.clock())) is not None:
+            self._apply_pace()
+            await self.hub.publish(env.child("pace.changed", NERVE_SOURCE, payload=expired))
         if env.game and self.store.game is None:
             self.store.game = env.game
             self._dirty = True
@@ -746,6 +760,9 @@ class Session:
         if name in (WATCH, UNWATCH):
             await self._watch_tool(req)
             return
+        if name == SET_OBSERVE_MODE and self.pace is not None:
+            await self._pace_tool(req)
+            return
         if owner is not None and await self.hub.send_to(owner, req):
             return
         self.hub.emit(
@@ -817,8 +834,44 @@ class Session:
 
     def tools(self) -> list[ToolSpec]:
         """頭に見せるツール。神経が持つ見張りのツールと、プラグインが名乗ったツール。"""
-        own = {t.name for t in BUILTIN_TOOLS}
-        return [*BUILTIN_TOOLS, *(t for t in self.hub.plugins.tools() if t.name not in own)]
+        builtin = [*BUILTIN_TOOLS, *((PACE_TOOL,) if self.pace is not None else ())]
+        own = {t.name for t in builtin}
+        return [*builtin, *(t for t in self.hub.plugins.tools() if t.name not in own)]
+
+    # ---- 観察の頻度 ------------------------------------------------------
+
+    def _apply_pace(self) -> None:
+        """観察の頻度を、観察係の間隔と頭が自分から話す間隔に当てる。"""
+        if self.pace is None:
+            return
+        self.state = replace(
+            self.state, config=replace(self.state.config, proactive_cooldown_sec=self.pace.cooldown)
+        )
+        if self.observer is not None:
+            self.observer.min_gap = self.pace.gap
+            self.observer.pace_note = self.pace.observer_text()
+
+    async def _pace_tool(self, req: Envelope) -> None:
+        """頭の set_observe_mode。切り替えたら pace.changed を記録するだけで頭は呼ばない
+        (次の呼び出しから「観察の頻度」に出る)。引数がおかしいときだけ tool.result で理由を返す。"""
+        assert self.pace is not None
+        args = cast(dict[str, Any], req.payload["arguments"])
+        try:
+            payload = self.pace.set(args, self.clock())
+        except PaceError as e:
+            await self.hub.publish(
+                req.child(
+                    "tool.result",
+                    NERVE_SOURCE,
+                    correlation_id=req.id,
+                    payload={"name": SET_OBSERVE_MODE, "ok": False, "error": str(e)},
+                )
+            )
+            return
+        self._apply_pace()
+        log.info("observe mode: %s (%s)", payload["mode"], payload["reason"])
+        await self.hub.publish(req.child("pace.changed", NERVE_SOURCE, payload=payload))
+        self._emit_turn(self.state.phase, req, [])
 
     def _screen_watches(self) -> list[dict[str, str]]:
         """観察係に画面で確かめてもらう見張り。"""
@@ -905,7 +958,8 @@ class Session:
         if cmd.trigger == "utterance" and cmd.utterance:
             self.store.remember("player", cmd.utterance)
             self._dirty = True
-        messages = build_messages(self.layers, self.store, cmd, self.tools())
+        pace = self.pace.head_text(self.clock()) if self.pace is not None else None
+        messages = build_messages(self.layers, self.store, cmd, self.tools(), pace=pace)
         now = self.clock()
         fresh = [
             (why, img) for t, why, img in self._head_images if now - t <= HEAD_IMAGE_MAX_AGE_SEC
@@ -1003,6 +1057,7 @@ class Session:
             "in_flight": s.in_flight,
             "speaking": s.speaking,
             "head": {"name": self.head.name, "model": self.head.model},
+            "pace": self.pace.to_json(self.clock()) if self.pace is not None else None,
             "store": self.store.to_json(),
         }
 

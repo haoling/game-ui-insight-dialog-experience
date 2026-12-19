@@ -10,6 +10,7 @@ from guide.head import Head, PromptLayers
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
 from guide.observe import Asker, Budget, CapturePolicy
+from guide.pace import PaceConfig
 from guide.protocol import Envelope
 from guide.session.session import Session
 from guide.statedb import StateDB
@@ -33,6 +34,7 @@ class SessionManager:
         observer_hints: bool = True,
         read_timeout: float | None = None,
         head_timeout: float | None = None,
+        pace: PaceConfig | None = None,
     ) -> None:
         self.hub = hub
         self.head = head
@@ -48,6 +50,7 @@ class SessionManager:
         self.observer_hints = observer_hints
         self.read_timeout = read_timeout
         self.head_timeout = head_timeout
+        self.pace = pace
         self.sessions: dict[str, Session] = {}
         hub.subscribe("", self._route)
 
@@ -68,6 +71,7 @@ class SessionManager:
                 budget=self.budget,
                 turn=self.turn,
                 observer_hints=self.observer_hints,
+                pace=self.pace,
                 **({} if self.read_timeout is None else {"read_timeout": self.read_timeout}),
                 **({} if self.head_timeout is None else {"head_timeout": self.head_timeout}),
                 **kw,

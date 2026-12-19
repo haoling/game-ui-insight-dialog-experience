@@ -158,7 +158,7 @@ def history_text(store: StateStore) -> str:
     return "\n".join(lines)
 
 
-def current_text(store: StateStore, cmd: InvokeHead) -> str:
+def current_text(store: StateStore, cmd: InvokeHead, pace: str | None = None) -> str:
     """毎回変わる部分。いまの時刻・facts・画面の様子・今回のきっかけ。"""
     now = datetime.now(UTC)
     lines: list[str] = [CACHE_SPLIT]
@@ -174,6 +174,8 @@ def current_text(store: StateStore, cmd: InvokeHead) -> str:
     sen = cast(dict[str, Any], sensed) if isinstance(sensed, dict) else {}
     if obs or sen:
         lines += _game_lines(obs, sen, facts.get("foreground_game"), now)
+    if pace:
+        lines.append(pace)
     if store.watches.items:
         lines.append("")
         lines.append("# 見張り中(プレイヤーに頼まれた条件。満たされたらあなたが呼ばれる)")
@@ -225,9 +227,9 @@ _PROMISED = (
 )
 
 
-def situation_text(store: StateStore, cmd: InvokeHead) -> str:
+def situation_text(store: StateStore, cmd: InvokeHead, pace: str | None = None) -> str:
     """user メッセージの全文。変わりにくい history_text が先、毎回変わる current_text が後。"""
-    return history_text(store) + "\n\n" + current_text(store, cmd)
+    return history_text(store) + "\n\n" + current_text(store, cmd, pace)
 
 
 def build_messages(
@@ -235,9 +237,11 @@ def build_messages(
     store: StateStore,
     cmd: InvokeHead,
     tools: Sequence[ToolSpec] = (),
+    *,
+    pace: str | None = None,
 ) -> list[dict[str, str]]:
     """OpenAI互換の chat.completions に渡す messages を作る。"""
     return [
         {"role": "system", "content": layers.system_text(tools)},
-        {"role": "user", "content": situation_text(store, cmd)},
+        {"role": "user", "content": situation_text(store, cmd, pace)},
     ]
