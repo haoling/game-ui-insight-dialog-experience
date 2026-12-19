@@ -3,6 +3,11 @@
 設計メモ「頭のシステムプロンプト」の4層(コア・ゲームプロファイル・キャラクター・Advanced追記)を
 上から重ね、最後に毎回の状況を足す。層1〜4は毎回同じ文面なので先頭に置いてキャッシュに乗せ、
 毎回変わる状況は最後(user メッセージ)に置く。
+
+プロンプトキャッシュは「先頭から何文字目まで前回と同じか」で効く。そこで user メッセージも
+変わりにくい順に並べる: やりとり(足されるだけ)→ ゲームの出来事(足されるだけ)→
+``CACHE_SPLIT`` から下に毎回変わるもの(facts・画面の様子・今回のきっかけ)。
+「何秒前」のような毎回変わる書き方は、上の2つには使わず時刻で書く。
 文面は prompts/ の Markdown に置いてある(core.md と output.md は編集不可の層)。
 """
 
@@ -71,7 +76,10 @@ def tools_text(tools: Sequence[ToolSpec]) -> str:
     return "\n".join(lines)
 
 
-EVENTS_SHOWN = 15
+CACHE_SPLIT = "# いまの状況"
+"""user メッセージのうち、ここから下は毎回変わる。上はキャッシュに乗せられる。
+
+client が cache_control の区切りに使う。"""
 
 
 def _ago(ts: str, now: datetime) -> str:
@@ -87,6 +95,14 @@ def _ago(ts: str, now: datetime) -> str:
     if sec < 7200:
         return f"{int(sec // 60)}分前"
     return f"{int(sec // 3600)}時間前"
+
+
+def _clock(ts: str) -> str:
+    """ISO の時刻を、この PC の時刻帯の「時:分:秒」にする。読めなければ「時刻不明」。"""
+    try:
+        return datetime.fromisoformat(ts).astimezone().strftime("%H:%M:%S")
+    except (TypeError, ValueError):
+        return "時刻不明"
 
 
 def _game_lines(
@@ -122,11 +138,33 @@ def _dump(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, sort_keys=True)
 
 
-def situation_text(store: StateStore, cmd: InvokeHead) -> str:
-    lines: list[str] = ["# いまの状況"]
+def history_text(store: StateStore) -> str:
+    """やりとりとゲームの出来事。どちらも後ろに足されるだけなので、前回のプロンプトと先頭が揃う。
+
+    古いものは StateStore がまとめて捨てる(1件ずつずらさない)ので、捨てた回以外は先頭が変わらない。
+    """
+    lines: list[str] = ["# recent(最近のやりとり。古い順)"]
+    if store.recent:
+        for ex in store.recent:
+            who = "プレイヤー" if ex.role == "player" else "あなた"
+            lines.append(f"{who}: {ex.text}")
+    else:
+        lines.append("(まだない)")
+    if store.events:
+        lines.append("")
+        lines.append("# 最近のゲームの出来事(古い順。かっこは起きた時刻)")
+        for n in store.events:
+            lines.append(f"- ({_clock(n.ts)}) [{n.kind}] {n.text}")
+    return "\n".join(lines)
+
+
+def current_text(store: StateStore, cmd: InvokeHead) -> str:
+    """毎回変わる部分。いまの時刻・facts・画面の様子・今回のきっかけ。"""
+    now = datetime.now(UTC)
+    lines: list[str] = [CACHE_SPLIT]
+    lines.append(f"いまの時刻: {now.astimezone().strftime('%H:%M:%S')}")
     lines.append(f"ゲーム: {store.game or '不明'}")
     lines.append(f"ゴール: {store.goal or 'まだ決まっていない'}")
-    now = datetime.now(UTC)
     facts = dict(store.facts)
     observed = facts.pop("observed", None)
     sensed = facts.pop("sensed", None)
@@ -136,19 +174,6 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
     sen = cast(dict[str, Any], sensed) if isinstance(sensed, dict) else {}
     if obs or sen:
         lines += _game_lines(obs, sen, facts.get("foreground_game"), now)
-    if store.events:
-        lines.append("")
-        lines.append("# 最近のゲームの出来事(古い順。かっこは何秒前か)")
-        for n in store.events[-EVENTS_SHOWN:]:
-            lines.append(f"- ({_ago(n.ts, now)}) [{n.kind}] {n.text}")
-    lines.append("")
-    lines.append("# recent(最近のやりとり。古い順)")
-    if store.recent:
-        for ex in store.recent:
-            who = "プレイヤー" if ex.role == "player" else "あなた"
-            lines.append(f"{who}: {ex.text}")
-    else:
-        lines.append("(まだない)")
     lines.append("")
     lines.append("# 今回のきっかけ")
     match cmd.trigger:
@@ -181,6 +206,11 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
         for r in cmd.results:
             lines.append(f"- {r.correlation_id}: {_dump(r.data)}")
     return "\n".join(lines)
+
+
+def situation_text(store: StateStore, cmd: InvokeHead) -> str:
+    """user メッセージの全文。変わりにくい history_text が先、毎回変わる current_text が後。"""
+    return history_text(store) + "\n\n" + current_text(store, cmd)
 
 
 def build_messages(

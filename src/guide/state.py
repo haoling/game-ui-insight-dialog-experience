@@ -35,19 +35,24 @@ class StateStore:
     facts: dict[str, Any] = field(default_factory=dict[str, Any])
     progress: dict[str, Any] = field(default_factory=dict[str, Any])
     recent: list[Exchange] = field(default_factory=list[Exchange])
-    recent_limit: int = 20
+    recent_limit: int = 24
+    recent_keep: int = 16
     events: list[GameEventNote] = field(default_factory=list[GameEventNote])
-    events_limit: int = 20
+    events_limit: int = 24
+    events_keep: int = 12
+
+    # 上限を超えたら keep 件までまとめて捨てる。1件ずつずらすと頭のプロンプトの先頭が毎回変わり、
+    # プロンプトキャッシュに乗らないため(guide.head.prompt.history_text)。
 
     def remember(self, role: Role, text: str) -> None:
         self.recent.append(Exchange(role, text))
         if len(self.recent) > self.recent_limit:
-            del self.recent[: len(self.recent) - self.recent_limit]
+            del self.recent[: len(self.recent) - self.recent_keep]
 
     def note_event(self, note: GameEventNote) -> None:
         self.events.append(note)
         if len(self.events) > self.events_limit:
-            del self.events[: len(self.events) - self.events_limit]
+            del self.events[: len(self.events) - self.events_keep]
 
     def apply(self, update: dict[str, Any]) -> dict[str, Any]:
         """頭の state_update を当てる。実際に変わったキーだけを返す(state.changed に載せる)。
