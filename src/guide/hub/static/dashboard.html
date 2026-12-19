@@ -347,7 +347,8 @@ function onEvent(ev) {
 function renderUsage(lines) {
   const box = $("usage");
   if (!lines.length) { box.innerHTML = '<div class="note empty">まだ呼び出しはありません</div>'; return; }
-  const usd = (v) => "$" + v.toFixed(v < 0.01 ? 4 : 2);
+  // 小さい額も 0 に丸めない(有効数字2桁。$0.000041 など)
+  const usd = (v) => v === 0 ? "$0" : v >= 1 ? "$" + v.toFixed(2) : "$" + Number(v.toPrecision(2)).toString();
   const t = document.createElement("table");
   t.innerHTML = "<thead><tr><th>係</th><th>モデル</th><th>回数</th><th>直近1時間</th><th>合計</th><th>平均</th></tr></thead>";
   const body = document.createElement("tbody");
