@@ -39,7 +39,7 @@ def test_starts_low_and_high_ends_by_itself() -> None:
         "by": "head",
         "minutes_left": 10.0,
     }
-    assert p.gap == 0 and p.cooldown == 60  # 高でも頭を呼ぶ間隔は変えない
+    assert p.gap == 0 and p.cooldown == 40  # 高でも頭を呼ぶ間隔は控えめに縮める
     assert p.expire(100.0 + 599) is None
     gone = p.expire(100.0 + 600)
     assert gone is not None and gone["by"] == "timeout" and gone["was"] == "ボス戦"
@@ -144,6 +144,7 @@ async def test_head_switches_to_high_and_it_falls_back_to_low() -> None:
     changed = [e for e in seen if e.type == "pace.changed"]
     assert changed[0].payload["mode"] == "high" and changed[0].payload["by"] == "head"
     assert len(head.calls) == 1  # 切り替えただけでは頭をもう一度呼ばない
+    assert s.state.config.proactive_cooldown_sec == 40
     assert s.snapshot()["pace"]["mode"] == "high"
 
     now[0] += 60
