@@ -77,7 +77,9 @@ def main() -> None:
     )
     app = create_app(hub, debug=debug, sessions=sessions)
     try:
-        QuickExitServer(uvicorn.Config(app, host=host, port=port)).run()
+        # uvicorn は止めた後に Ctrl+C を投げ直すので、uvicorn.run と同じく握りつぶす
+        with contextlib.suppress(KeyboardInterrupt):
+            QuickExitServer(uvicorn.Config(app, host=host, port=port)).run()
     finally:
         db.close()
         if recorder is not None:
