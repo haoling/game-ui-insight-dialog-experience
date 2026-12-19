@@ -11,13 +11,15 @@ import logging
 import os
 import re
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol, cast
 
 import httpx
 
 from guide.head.output import HEAD_OUTPUT_SCHEMA, SYSTEM_REPAIR_PROMPT, SystemRepair
+from guide.head.prompt import CACHE_SPLIT
 from guide.usage import METER, UsageMeter
 
 log = logging.getLogger(__name__)
@@ -74,10 +76,57 @@ def with_images(messages: Messages, images: Sequence[str]) -> list[dict[str, Any
         return out
     for m in reversed(out):
         if m.get("role") == "user":
-            parts: list[dict[str, Any]] = [{"type": "text", "text": m.get("content", "")}]
+            content = m.get("content", "")
+            parts: list[dict[str, Any]] = (
+                list(cast(list[dict[str, Any]], content))
+                if isinstance(content, list)
+                else [{"type": "text", "text": content}]
+            )
             parts += [{"type": "image_url", "image_url": {"url": url}} for url in images]
             m["content"] = parts
             break
+    return out
+
+
+CacheMode = Literal["auto", "on", "off"]
+"""auto / on / off。auto は明示の指定が要るモデル(Claude)にだけ cache_control を付ける。"""
+
+_CACHE_CONTROL: dict[str, Any] = {"type": "ephemeral"}
+
+
+def needs_cache_control(model: str, mode: CacheMode = "auto") -> bool:
+    """cache_control(明示のキャッシュ区切り)を付けるか。
+
+    Claude は付けないとキャッシュされない。Gemini・OpenAI などは先頭が前回と同じなら
+    暗黙にキャッシュされるので、auto では付けない(Gemini に付けると書き込み代がかかる)。
+    """
+    if mode == "on":
+        return True
+    if mode == "off":
+        return False
+    m = model.lower()
+    return m.startswith("anthropic/") or m.startswith("claude")
+
+
+def mark_cache(messages: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """system の末尾と、user のうち CACHE_SPLIT より上(やりとりと出来事)に cache_control を付ける。
+
+    文字列の content は文字の部品(content parts)に分ける。区切りは最大4つまでなので2つだけ使う。
+    """
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        m2 = dict(m)
+        content = m2.get("content")
+        if m2.get("role") == "system" and isinstance(content, str) and content:
+            m2["content"] = [{"type": "text", "text": content, "cache_control": _CACHE_CONTROL}]
+        elif m2.get("role") == "user" and isinstance(content, str):
+            head, sep, tail = content.partition("\n\n" + CACHE_SPLIT)
+            if sep and head:
+                m2["content"] = [
+                    {"type": "text", "text": head, "cache_control": _CACHE_CONTROL},
+                    {"type": "text", "text": sep.lstrip("\n") + tail},
+                ]
+        out.append(m2)
     return out
 
 
@@ -123,8 +172,16 @@ class OpenAICompatHead:
         role: str = "head",
         client: httpx.AsyncClient | None = None,
         meter: UsageMeter | None = None,
+        cache: CacheMode = "auto",
     ) -> None:
         self.name = name
+        self.cache: CacheMode = cache
+        """プロンプトキャッシュの指定(needs_cache_control)。"""
+        self.session_id: str | None = (
+            f"guide-{role}-{uuid.uuid4().hex[:12]}" if "openrouter.ai" in base_url else None
+        )
+        """OpenRouter に渡す session_id。同じ値の呼び出しは同じ提供元に回され、
+        キャッシュが効きやすい。起動ごとに変わる乱数で、個人を表す値は入れない。"""
         self.role = role
         """使用量を数えるときの係(head / observer / system)。"""
         self.meter = meter if meter is not None else METER
@@ -181,7 +238,11 @@ class OpenAICompatHead:
         観察係や「撮ってよいか」の判定など、頭以外の係も同じ接続で使う。
         OpenRouter なら usage に実際の費用(cost、ドル)が入る。
         """
+        if needs_cache_control(self.model, self.cache):
+            messages = mark_cache(messages)
         body: dict[str, Any] = {"model": self.model, "messages": with_images(messages, images)}
+        if self.session_id:
+            body["session_id"] = self.session_id
         if self._structured and schema is not None:
             body["response_format"] = {
                 "type": "json_schema",
@@ -216,6 +277,13 @@ def _flag(value: str | None, default: bool) -> bool:
     return value.lower() in ("1", "true", "yes", "on")
 
 
+def _cache_mode(value: str | None) -> CacheMode:
+    v = (value or "auto").lower()
+    if v not in ("auto", "on", "off"):
+        raise ValueError(f"GUIDE_HEAD_CACHE must be auto, on or off, got {value!r}")
+    return v
+
+
 def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRepair | None]:
     """環境変数から頭とシステムモデルを作る。
 
@@ -225,6 +293,7 @@ def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRep
     - GUIDE_HEAD_MODEL: openai のとき必須
     - GUIDE_HEAD_STRUCTURED: 1(既定)で構造化出力を使う
     - GUIDE_SYSTEM_MODEL: 指定すると、同じ接続先のそのモデルを出力の補正に使う
+    - GUIDE_HEAD_CACHE: auto(既定) / on / off。on で cache_control を必ず付ける(auto は Claude だけ)
     """
     e = os.environ if env is None else env
     kind = e.get("GUIDE_HEAD", "fake").lower()
@@ -242,6 +311,7 @@ def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRep
         api_key=api_key,
         model=model,
         structured=_flag(e.get("GUIDE_HEAD_STRUCTURED"), True),
+        cache=_cache_mode(e.get("GUIDE_HEAD_CACHE")),
     )
     repair: SystemRepair | None = None
     system_model = e.get("GUIDE_SYSTEM_MODEL")

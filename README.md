@@ -41,6 +41,7 @@
 | `GUIDE_HEAD_MODEL` | 未設定 | 頭のモデル(`openai` のとき必須。例 `google/gemini-2.5-flash`)。画像を読めるモデルにする(頼まれた画面は頭が自分で見るため) |
 | `GUIDE_HEAD_STRUCTURED` | `1` | `1` で構造化出力(JSONスキーマ指定)を使う。対応していないモデルは `0` |
 | `GUIDE_SYSTEM_MODEL` | 未設定 | 指定すると、頭の出力が壊れていたときに同じ接続先のこのモデルで直す |
+| `GUIDE_HEAD_CACHE` | `auto` | プロンプトキャッシュの区切り(`cache_control`)。`auto` は Claude にだけ付ける(Gemini・OpenAI は付けなくても先頭が揃えば暗黙に効く)。`on` で必ず付ける、`off` で付けない |
 | `GUIDE_GAME_PROFILE_FILE` / `GUIDE_CHARACTER_FILE` / `GUIDE_ADVANCED_FILE` | 未設定 | プロンプトの層2〜4の文面を書いたファイル |
 
 OpenRouterで試す例:
@@ -193,6 +194,7 @@ uv run pyright         # 型チェック
 | `src/guide/truth.py` | Modが書いた正解の記録を読み、フレームの時刻で状態・画面・出来事を引く |
 | `mods/minecraft-neoforge` | Minecraft のクライアント専用Mod(Java、Gradle) |
 | `src/guide/replay.py` | 記録したJSONLを偽物の頭で流し直す(録画と再生) |
+| `src/guide/cachecheck.py` | 記録したJSONLから、頭のプロンプトキャッシュの効き具合を出す(`uv run python -m guide.cachecheck 記録.jsonl`) |
 
 ### テストの方針
 

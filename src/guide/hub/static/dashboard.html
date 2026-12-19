@@ -377,7 +377,7 @@ function renderUsage(lines) {
   // 小さい額も 0 に丸めない(有効数字2桁。$0.000041 など)
   const usd = (v) => v === 0 ? "$0" : v >= 1 ? "$" + v.toFixed(2) : "$" + Number(v.toPrecision(2)).toString();
   const t = document.createElement("table");
-  t.innerHTML = "<thead><tr><th>係</th><th>モデル</th><th>回数</th><th>直近1時間</th><th>合計</th><th>平均</th></tr></thead>";
+  t.innerHTML = "<thead><tr><th>係</th><th>モデル</th><th>回数</th><th>直近1時間</th><th>合計</th><th>キャッシュ</th><th>平均</th></tr></thead>";
   const body = document.createElement("tbody");
   let hour = 0, all = 0;
   for (const u of lines) {
@@ -385,14 +385,16 @@ function renderUsage(lines) {
     const tr = document.createElement("tr");
     const calls = u.calls + (u.errors ? ` (失敗${u.errors})` : "");
     const unknown = u.cost_unknown_calls ? ` +不明${u.cost_unknown_calls}回` : "";
-    for (const v of [u.label, u.model, calls, usd(u.cost_last_hour), usd(u.cost_total) + unknown, u.avg_latency_ms + "ms"]) {
+    // 入力トークンのうちプロンプトキャッシュから読んだ割合
+    const cache = u.tokens_in ? Math.round((u.cache_ratio || 0) * 100) + "%" : "-";
+    for (const v of [u.label, u.model, calls, usd(u.cost_last_hour), usd(u.cost_total) + unknown, cache, u.avg_latency_ms + "ms"]) {
       const td = document.createElement("td"); td.textContent = v; tr.append(td);
     }
-    tr.title = `入力 ${u.tokens_in} / 出力 ${u.tokens_out} トークン`;
+    tr.title = `入力 ${u.tokens_in}(うちキャッシュ ${u.tokens_cached || 0}、書き込み ${u.tokens_cache_write || 0}) / 出力 ${u.tokens_out} トークン`;
     body.append(tr);
   }
   const tr = document.createElement("tr");
-  tr.innerHTML = `<td colspan="3"><b>計</b></td><td><b>${usd(hour)}</b></td><td><b>${usd(all)}</b></td><td></td>`;
+  tr.innerHTML = `<td colspan="3"><b>計</b></td><td><b>${usd(hour)}</b></td><td><b>${usd(all)}</b></td><td></td><td></td>`;
   body.append(tr);
   t.append(body);
   box.replaceChildren(t);
