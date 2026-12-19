@@ -57,7 +57,8 @@ def main() -> None:
     )
     app = create_app(hub, debug=debug, sessions=sessions)
     try:
-        uvicorn.run(app, host=host, port=port)
+        # 何かが切断に気づかず残っても、Ctrl+C から数秒で必ず止まるようにする
+        uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=5)
     finally:
         db.close()
         if recorder is not None:

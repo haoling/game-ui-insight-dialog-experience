@@ -85,3 +85,23 @@ def test_minecraft_eye_sends_log_to_real_server(server: tuple[int, Hub], tmp_pat
     ]
     assert len(got) == 11
     assert all(e.game == "minecraft" and e.session_id == "main" for e in got)
+
+
+def test_shutdown_with_dashboard_open() -> None:
+    """ダッシュボード(観測WS)を開いたままでも、停止がすぐ終わる(Ctrl+Cで固まらない)。"""
+    hub = Hub()
+    port = _free_port()
+    config = uvicorn.Config(create_app(hub), host="127.0.0.1", port=port, log_level="warning")
+    srv = uvicorn.Server(config)
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    deadline = time.monotonic() + 10
+    while not srv.started:
+        if time.monotonic() > deadline:
+            raise RuntimeError("server did not start")
+        time.sleep(0.05)
+    with connect(f"ws://127.0.0.1:{port}/observe/ws") as obs:
+        assert "snapshot" in str(obs.recv(timeout=5))
+        srv.should_exit = True
+        th.join(timeout=5)
+        assert not th.is_alive(), "server hung waiting for the observer task"
