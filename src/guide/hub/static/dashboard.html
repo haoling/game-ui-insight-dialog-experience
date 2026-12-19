@@ -91,6 +91,8 @@
     <h2>ネットワーク</h2>
     <svg id="net" viewBox="0 0 800 380" preserveAspectRatio="xMidYMid meet"></svg>
     <div class="legend" id="legend"></div>
+    <h2>モデルと実費</h2>
+    <div id="usage"><div class="note empty">まだ呼び出しはありません</div></div>
     <h2>イベントの流れ</h2>
     <div class="filters">
       <input id="fType" placeholder="type で絞り込み (例 ptt)">
@@ -134,7 +136,7 @@
 </main>
 <script>
 const EVENT_TYPES = ["ptt.down","ptt.up","audio.capture.start","audio.capture.stop","audio.chunk","stt.final",
-  "screen.changed","screen.classified","game.log","sheet.request","sheet.ready","read.request","read.result",
+  "window.focus","capture.permit","screen.frame","screen.observed","screen.changed","screen.classified","game.log","sheet.request","sheet.ready","read.request","read.result",
   "head.invoke","head.reply","tts.play","tts.stop","tts.done","state.changed"];
 const QUICK = {
   "ptt.down": {origin: "pc"}, "ptt.up": {origin: "pc"},
@@ -155,8 +157,8 @@ const DOMAIN_COLORS = {
   ptt: "#ff6b9a", audio: "#9aa5b8", stt: "#4cc2ff", screen: "#5ad08a", game: "#ffd166",
   sheet: "#7bdff2", read: "#b8f35a", head: "#c792ea", tts: "#ffb347", state: "#f4f1de",
 };
-const CABLE_LABEL = {head: "API (神経から呼ぶ)", keyboard: "HTTP"};
-const PREFERRED = {eye: 180, mouth: 0, debugger: 90, head: -90, keyboard: 135};
+const CABLE_LABEL = {head: "API (神経から呼ぶ)", observer: "API (神経から呼ぶ)", keyboard: "HTTP"};
+const PREFERRED = {eye: 180, "eye-screen": 210, mouth: 0, debugger: 90, head: -90, keyboard: 135};
 const packets = [];
 let netLayout = new Map();
 
@@ -285,6 +287,8 @@ function compOf(ev) {
   const name = (e.source || "").split("@")[0];
   return name === "nerve" ? null : name;  // 神経が自分で出したイベントはケーブルを通らない
 }
+// WSではなく神経のプロセス内で動く係。切断の知らせが来ないので、設定されていれば常にオンライン
+const IN_PROCESS = ["head", "keyboard"];
 function dirOf(ev) { return ev.envelope.type === "head.invoke" ? "out" : ev.dir; }
 function passes(ev) {
   const t = $("fType").value.trim(), s = $("fSession").value.trim();
@@ -314,11 +318,13 @@ function onEvent(ev) {
   if (ev.kind === "snapshot") {
     for (const [name, c] of comps) c.on = ev.components.includes(name);
     for (const name of ev.components) comps.set(name, {...(comps.get(name) || {}), on: true});
-    for (const n of ["head", "keyboard"]) if (comps.has(n)) comps.get(n).on = true;
+    for (const n of IN_PROCESS) if (comps.has(n)) comps.get(n).on = true;
     for (const t of ev.sessions || []) turns.set(t.session_id, t);
     renderSessionSel(); drawTurn();
+    renderUsage(ev.usage || []);
     renderComps(); drawNet(); return;
   }
+  if (ev.kind === "usage") { renderUsage(ev.usage); return; }
   if (ev.kind === "component") {
     comps.set(ev.component, {...(comps.get(ev.component) || {}), on: ev.status === "connected"});
     renderComps(); drawNet(); return;
@@ -337,6 +343,34 @@ function onEvent(ev) {
   }
   if (ev.kind === "turn") { onTurn(ev); return; }
   if (ev.kind === "note") { addChat(ev.session_id, "error", ev.text, ""); return; }
+}
+
+// ---- モデルと実費 ---------------------------------------------------------
+function renderUsage(lines) {
+  const box = $("usage");
+  if (!lines.length) { box.innerHTML = '<div class="note empty">まだ呼び出しはありません</div>'; return; }
+  // 小さい額も 0 に丸めない(有効数字2桁。$0.000041 など)
+  const usd = (v) => v === 0 ? "$0" : v >= 1 ? "$" + v.toFixed(2) : "$" + Number(v.toPrecision(2)).toString();
+  const t = document.createElement("table");
+  t.innerHTML = "<thead><tr><th>係</th><th>モデル</th><th>回数</th><th>直近1時間</th><th>合計</th><th>平均</th></tr></thead>";
+  const body = document.createElement("tbody");
+  let hour = 0, all = 0;
+  for (const u of lines) {
+    hour += u.cost_last_hour; all += u.cost_total;
+    const tr = document.createElement("tr");
+    const calls = u.calls + (u.errors ? ` (失敗${u.errors})` : "");
+    const unknown = u.cost_unknown_calls ? ` +不明${u.cost_unknown_calls}回` : "";
+    for (const v of [u.label, u.model, calls, usd(u.cost_last_hour), usd(u.cost_total) + unknown, u.avg_latency_ms + "ms"]) {
+      const td = document.createElement("td"); td.textContent = v; tr.append(td);
+    }
+    tr.title = `入力 ${u.tokens_in} / 出力 ${u.tokens_out} トークン`;
+    body.append(tr);
+  }
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td colspan="3"><b>計</b></td><td><b>${usd(hour)}</b></td><td><b>${usd(all)}</b></td><td></td>`;
+  body.append(tr);
+  t.append(body);
+  box.replaceChildren(t);
 }
 
 // ---- ターン状態 -----------------------------------------------------------
@@ -484,6 +518,7 @@ async function init() {
   for (const name of info.known_components || []) if (!comps.has(name)) comps.set(name, {on: false});
   // 頭はWSではなく神経のプロセス内から呼ぶ。設定されていれば常にオンラインとして描く
   if (info.head) comps.set("head", {...(comps.get("head") || {}), on: true});
+  if (info.observer) { comps.set("observer", {...(comps.get("observer") || {}), on: true}); IN_PROCESS.push("observer"); }
   comps.set("keyboard", {...(comps.get("keyboard") || {}), on: true});  // 「話しかける」欄(HTTP)
   defaultSession = info.default_session || "main"; selectedSession = defaultSession;
   renderSessionSel(); drawTurn();

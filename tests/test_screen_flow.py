@@ -1,0 +1,207 @@
+# pyright: basic
+# ruff: noqa: RUF059
+"""画面の目 → ハブ → セッション(撮ってよいか → 観察係)→ 状態ストア → 頭 の縦の流れ。"""
+
+import json
+
+from guide.eye.screen.capture import ScriptedWatcher
+from guide.head import FakeHead
+from guide.hub import Hub
+from guide.observe import Budget, CapturePolicy
+from guide.protocol import Envelope
+from guide.session import SessionManager
+from guide.statedb import StateDB
+from tests.test_observe import FakeAsker, observation
+from tests.test_screen_eye import CHAT, GAME, blank, make_eye
+
+BROWSER_TITLE = "Minecraft Wiki - Google Chrome"
+
+
+async def setup(*, answers=(), policy=None, db=None, system=None):
+    hub = Hub()
+    head = FakeHead()
+    vlm = FakeAsker([json.dumps(a) for a in answers])
+    db = db or StateDB(":memory:")
+    mgr = SessionManager(
+        hub,
+        head,
+        db=db,
+        clock=lambda: 100.0,
+        policy=policy or CapturePolicy(allow=["javaw.exe"], db=db, model=system),
+        observer_model=vlm,
+        budget=Budget(per_hour=1000.0),
+    )
+    eye, grab, t = make_eye([GAME])
+    to_eye: list[Envelope] = []
+    to_mouth: list[Envelope] = []
+
+    async def eye_in(e: Envelope) -> None:
+        to_eye.append(e)
+        eye.on_message(e)
+
+    async def mouth(e: Envelope) -> None:
+        to_mouth.append(e)
+
+    hub.connect("eye-screen", eye_in)
+    hub.connect("mouth", mouth)
+
+    async def tick():
+        for env in eye.tick():
+            await hub.publish(env)
+        await mgr.wait_idle()
+
+    return hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick
+
+
+async def test_game_window_is_allowed_observed_and_spoken_about() -> None:
+    answers = [
+        observation(summary="ワールドに入った"),
+        observation(activity="ネザーで探索中", summary="死亡画面が出た", notable=True),
+    ]
+    hub, mgr, head, vlm, eye, grab, t, to_eye, to_mouth, tick = await setup(answers=answers)
+    await tick()  # 手前のウィンドウを知らせる → 撮ってよいと返る
+    assert [e.payload["allow"] for e in to_eye] == [True]
+    await tick()  # 撮って送る → 観察係が見る
+    s = mgr.sessions["main"]
+    assert s.store.facts["observed"]["javaw.exe"]["activity"] == "Minecraftをプレイ中"
+    assert s.store.facts["observed"]["javaw.exe"]["playing"] is True
+    assert s.store.facts["foreground"] == f"{GAME.title} (javaw.exe)"
+    assert head.calls == []  # 注目すべき変化ではないので頭は呼ばない
+    grab.image = blank(200)
+    t[0] = 5.0
+    await tick()
+    assert s.store.facts["observed"]["javaw.exe"]["activity"] == "ネザーで探索中"
+    assert len(head.calls) == 1  # 死亡で頭が自分から話すか決める
+    prompt = head.calls[0][-1]["content"]
+    assert "死亡画面が出た" in prompt
+    assert head.images == [[]]  # 頭は画像を見ない(観察を読むだけ)
+    assert mgr.db is not None
+    assert [e["text"] for e in mgr.db.events("main")] == [
+        "死亡画面が出た",
+        "ワールドに入った",
+    ]
+    assert len(vlm.calls) == 2
+
+
+async def test_private_window_is_not_captured_or_observed() -> None:
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup()
+    eye.watcher = ScriptedWatcher([CHAT])
+    await tick()
+    await tick()
+    assert [e.payload["allow"] for e in to_eye] == [False]
+    assert grab.areas == [] and vlm.calls == []
+    s = mgr.sessions["main"]
+    assert s.store.facts["foreground"] == "撮らない画面"  # タイトルも頭に見せない
+
+
+async def test_unknown_window_is_asked_to_the_system_model() -> None:
+    system = FakeAsker([json.dumps({"allow": True, "reason": "攻略サイト"})])
+    policy = CapturePolicy(model=system)
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(policy=policy)
+    from guide.eye.screen.capture import ForegroundWindow
+
+    wiki = ForegroundWindow(3, BROWSER_TITLE, "chrome.exe", 0, 0, 320, 180)
+    eye.watcher = ScriptedWatcher([wiki])
+    await tick()
+    assert [e.payload["allow"] for e in to_eye] == [True]
+    assert to_eye[0].payload["by"] == "model"
+    assert system.calls[0]["images"] == []
+    await tick()
+    assert len(vlm.calls) == 1
+
+
+async def test_frame_of_a_window_that_was_not_allowed_is_dropped() -> None:
+    hub, mgr, head, vlm, *_ = await setup()
+    await hub.publish(
+        Envelope(
+            type="screen.frame",
+            source="eye-screen@gamepc",
+            session_id="main",
+            payload={"window": {"key": "x"}, "reason": "new_window", "image": "data:,"},
+        )
+    )
+    await mgr.wait_idle()
+    assert vlm.calls == []
+
+
+async def test_observation_for_an_old_window_is_ignored() -> None:
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(
+        answers=[observation(activity="古い")]
+    )
+    await tick()
+    s = mgr.sessions["main"]
+    s.window = dict(s.window or {}, key="something-else")
+    await tick()  # フレームは捨てられる
+    assert vlm.calls == []
+    assert s.store.facts.get("observed") is None
+
+
+async def test_switching_to_a_private_window_keeps_what_was_seen_in_the_game() -> None:
+    answers = [observation(activity="ネザーで探索中", details={"hotbar": ["seeds"]})]
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(answers=answers)
+    await tick()
+    await tick()
+    eye.watcher = ScriptedWatcher([CHAT])
+    await tick()  # 手前がチャットに(ダッシュボードで文字を打ったときも同じ)
+    s = mgr.sessions["main"]
+    assert s.store.facts["foreground"] == "撮らない画面"
+    assert (
+        s.store.facts["observed"]["javaw.exe"]["activity"] == "ネザーで探索中"
+    )  # ゲームの様子は残す
+    from guide.head.prompt import situation_text
+    from guide.turn import InvokeHead
+
+    text = situation_text(s.store, InvokeHead(1, "utterance", "なんか拾った", ()))
+    assert "観察係が最後に見た様子" in text and "seeds" in text
+
+
+async def test_two_games_are_remembered_separately() -> None:
+    from guide.eye.screen.capture import ForegroundWindow
+    from guide.head.prompt import situation_text
+    from guide.turn import InvokeHead
+
+    other = ForegroundWindow(5, "Endfield", "Endfield.exe", 0, 0, 320, 180)
+    answers = [
+        observation(activity="ネザーで探索中", summary="ネザーに入った"),
+        observation(game="Arknights: Endfield", activity="工場を組んでいる", summary="工場画面"),
+        observation(activity="ネザーで探索中", summary="ガストが出た"),
+    ]
+    policy = CapturePolicy(allow=["javaw.exe", "endfield.exe"])
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(answers=answers, policy=policy)
+    for windows in ([GAME], [other], [GAME]):
+        eye.watcher = ScriptedWatcher(windows)
+        await tick()
+        await tick()
+    s = mgr.sessions["main"]
+    observed = s.store.facts["observed"]
+    assert observed["javaw.exe"]["activity"] == "ネザーで探索中"
+    assert observed["endfield.exe"]["activity"] == "工場を組んでいる"
+    # Minecraft に戻ったら、前に見た Minecraft の画像と見比べる(Endfield のではない)
+    third = vlm.calls[2]
+    assert "ネザーで探索中" in third["messages"][-1]["content"]
+    assert "工場" not in third["messages"][-1]["content"]
+    text = situation_text(s.store, InvokeHead(1, "utterance", "x", ()))
+    assert text.index("## Minecraft(いま手前)") < text.index("## Arknights: Endfield")
+
+
+async def test_launcher_and_game_share_one_memory() -> None:
+    from guide.eye.screen.capture import ForegroundWindow
+
+    launcher = ForegroundWindow(7, "Endfield Launcher", "launcher.exe", 0, 0, 320, 180)
+    client = ForegroundWindow(8, "Arknights: Endfield", "Endfield.exe", 0, 0, 320, 180)
+    system = FakeAsker([json.dumps({"allow": True, "reason": "ok", "game": "Endfield"})] * 2)
+    answers = [
+        observation(game="Endfield", activity="アップデート待ちで計画を立てている"),
+        observation(game="Endfield", activity="ゲームを始めた"),
+    ]
+    policy = CapturePolicy(model=system)
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(answers=answers, policy=policy)
+    for w in (launcher, client):
+        eye.watcher = ScriptedWatcher([w])
+        await tick()
+        await tick()
+    # 本体を見るときも、ランチャーで見ていた様子を覚えている
+    assert "アップデート待ちで計画を立てている" in vlm.calls[1]["messages"][-1]["content"]
+    observed = mgr.sessions["main"].store.facts["observed"]
+    assert list(observed) == ["Endfield"]
+    assert observed["Endfield"]["activity"] == "ゲームを始めた"

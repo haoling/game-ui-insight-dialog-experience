@@ -84,7 +84,9 @@ def test_debug_publish_goes_through_hub_and_observer() -> None:
     client = TestClient(create_app(hub, debug=True))
     with client.websocket_connect("/observe/ws") as obs:
         # デバッグ時はダッシュボード自体が debugger としてつながっている
-        assert obs.receive_json() == {
+        snap = obs.receive_json()
+        snap.pop("usage")
+        assert snap == {
             "kind": "snapshot",
             "components": ["debugger"],
             "sessions": [],
@@ -131,5 +133,7 @@ def test_no_debugger_component_without_debug() -> None:
     hub = Hub()
     client = TestClient(create_app(hub))
     with client.websocket_connect("/observe/ws") as obs:
-        assert obs.receive_json() == {"kind": "snapshot", "components": [], "sessions": []}
+        snap = obs.receive_json()
+        snap.pop("usage")
+        assert snap == {"kind": "snapshot", "components": [], "sessions": []}
         assert hub.components == frozenset()

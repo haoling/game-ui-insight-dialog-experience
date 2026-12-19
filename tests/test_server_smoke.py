@@ -87,6 +87,40 @@ def test_minecraft_eye_sends_log_to_real_server(server: tuple[int, Hub], tmp_pat
     assert all(e.game == "minecraft" and e.session_id == "main" for e in got)
 
 
+def test_screen_eye_asks_then_sends_frames_to_real_server(server: tuple[int, Hub]) -> None:
+    """目 → 神経(window.focus)→ 目(capture.permit)→ 神経(screen.frame)を本物のWSで回す。"""
+    from guide.eye.screen.capture import ScriptedWatcher
+    from guide.eye.screen.main import parse_args, run
+    from tests.test_screen_eye import GAME, Grab
+
+    port, hub = server
+    got: list[Envelope] = []
+
+    async def on_focus(e: Envelope) -> None:
+        got.append(e)
+        if e.type == "window.focus":
+            await hub.send_to(
+                "eye-screen",
+                e.child(
+                    "capture.permit",
+                    "nerve@hub",
+                    payload={"key": e.payload["key"], "allow": True, "reason": "test"},
+                ),
+            )
+
+    hub.subscribe("window", on_focus)
+    hub.subscribe("screen", on_focus)
+    args = parse_args(["--hub", f"ws://127.0.0.1:{port}", "--fps", "20"])
+    grab = Grab()
+    asyncio.run(asyncio.wait_for(run(args, ScriptedWatcher([GAME]), grab, ticks=40), timeout=15))
+    deadline = time.monotonic() + 5
+    while len(got) < 2 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [e.type for e in got][:2] == ["window.focus", "screen.frame"]
+    assert got[0].source.startswith("eye-screen@")
+    assert got[1].payload["reason"] == "new_window"
+
+
 def test_shutdown_with_dashboard_open() -> None:
     """ダッシュボード(観測WS)を開いたままでも、停止がすぐ終わる(Ctrl+Cで固まらない)。"""
     hub = Hub()

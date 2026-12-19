@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -16,8 +18,11 @@ from typing import Any, Protocol
 import httpx
 
 from guide.head.output import HEAD_OUTPUT_SCHEMA, SYSTEM_REPAIR_PROMPT, SystemRepair
+from guide.usage import METER, UsageMeter
 
-Messages = Sequence[Mapping[str, str]]
+log = logging.getLogger(__name__)
+
+Messages = Sequence[Mapping[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -32,7 +37,9 @@ class Head(Protocol):
     """head.reply の source に使う(head@<name>)。"""
     model: str
 
-    async def complete(self, messages: Messages) -> Completion: ...
+    async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
+        """images は最後の user メッセージに添える画像(data URI か URL)。"""
+        ...
 
 
 _UTTERANCE_RE = re.compile(r"^プレイヤーに話しかけられた: (.*)$", re.MULTILINE)
@@ -60,6 +67,20 @@ def fake_reply(messages: Messages) -> str:
     return json.dumps({"speak": False, "message": "", "tool_calls": [], "state_update": {}})
 
 
+def with_images(messages: Messages, images: Sequence[str]) -> list[dict[str, Any]]:
+    """最後の user メッセージを、文字と画像の組(OpenAI互換の content parts)にする。"""
+    out: list[dict[str, Any]] = [dict(m) for m in messages]
+    if not images:
+        return out
+    for m in reversed(out):
+        if m.get("role") == "user":
+            parts: list[dict[str, Any]] = [{"type": "text", "text": m.get("content", "")}]
+            parts += [{"type": "image_url", "image_url": {"url": url}} for url in images]
+            m["content"] = parts
+            break
+    return out
+
+
 class FakeHead:
     """偽物の頭。replies を渡すとその順に返し、尽きたら fake_reply に戻る。"""
 
@@ -74,9 +95,11 @@ class FakeHead:
         self._replies = list(replies)
         self._responder = responder
         self.calls: list[list[dict[str, str]]] = []
+        self.images: list[list[str]] = []
 
-    async def complete(self, messages: Messages) -> Completion:
+    async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
         self.calls.append([dict(m) for m in messages])
+        self.images.append(list(images))
         text = self._replies.pop(0) if self._replies else self._responder(messages)
         return Completion(text=text, model=self.model)
 
@@ -97,9 +120,14 @@ class OpenAICompatHead:
         structured: bool = True,
         timeout: float = 30.0,
         name: str = "openai",
+        role: str = "head",
         client: httpx.AsyncClient | None = None,
+        meter: UsageMeter | None = None,
     ) -> None:
         self.name = name
+        self.role = role
+        """使用量を数えるときの係(head / observer / system)。"""
+        self.meter = meter if meter is not None else METER
         self.model = model
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._api_key = api_key
@@ -113,28 +141,51 @@ class OpenAICompatHead:
         return h
 
     async def _post(self, body: dict[str, Any]) -> Completion:
-        res = await self._client.post(self._url, headers=self._headers(), json=body)
-        if res.status_code >= 400:
-            raise HeadError(f"HTTP {res.status_code}: {res.text[:500]}")
-        data = res.json()
+        started = time.monotonic()
+        usage: dict[str, Any] = {}
+        ok = False
         try:
-            text = data["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError) as e:
-            raise HeadError(f"unexpected response: {str(data)[:500]}") from e
-        return Completion(
-            text=text, model=data.get("model", self.model), usage=data.get("usage") or {}
-        )
+            try:
+                res = await self._client.post(self._url, headers=self._headers(), json=body)
+            except (httpx.ReadError, httpx.RemoteProtocolError, httpx.ConnectError) as e:
+                # 使い回した接続が向こうで切られていることがある(実機で ReadError)。1回だけやり直す
+                log.warning("%s: 接続が切れたのでやり直します(%r)", self.role, e)
+                res = await self._client.post(self._url, headers=self._headers(), json=body)
+            if res.status_code >= 400:
+                raise HeadError(f"HTTP {res.status_code}: {res.text[:500]}")
+            data = res.json()
+            usage = data.get("usage") or {}
+            try:
+                text = data["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError) as e:
+                raise HeadError(f"unexpected response: {str(data)[:500]}") from e
+            ok = True
+            return Completion(text=text, model=data.get("model", self.model), usage=usage)
+        finally:
+            # 取り消し(タイムアウト)や失敗も1回として数える
+            ms = round((time.monotonic() - started) * 1000)
+            self.meter.record(self.role, self.model, usage, ms, error=not ok)
 
-    async def complete(self, messages: Messages) -> Completion:
-        body: dict[str, Any] = {"model": self.model, "messages": [dict(m) for m in messages]}
-        if self._structured:
+    async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
+        return await self.ask(messages, images, HEAD_OUTPUT_SCHEMA, "head_reply")
+
+    async def ask(
+        self,
+        messages: Messages,
+        images: Sequence[str] = (),
+        schema: Mapping[str, Any] | None = None,
+        schema_name: str = "reply",
+    ) -> Completion:
+        """schema を渡すと(structured のとき)その JSONスキーマで答えさせる。
+
+        観察係や「撮ってよいか」の判定など、頭以外の係も同じ接続で使う。
+        OpenRouter なら usage に実際の費用(cost、ドル)が入る。
+        """
+        body: dict[str, Any] = {"model": self.model, "messages": with_images(messages, images)}
+        if self._structured and schema is not None:
             body["response_format"] = {
                 "type": "json_schema",
-                "json_schema": {
-                    "name": "head_reply",
-                    "strict": False,
-                    "schema": HEAD_OUTPUT_SCHEMA,
-                },
+                "json_schema": {"name": schema_name, "strict": False, "schema": dict(schema)},
             }
         return await self._post(body)
 
@@ -196,6 +247,6 @@ def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRep
     system_model = e.get("GUIDE_SYSTEM_MODEL")
     if system_model:
         repair = OpenAICompatHead(
-            base_url=base_url, api_key=api_key, model=system_model, name="system"
+            base_url=base_url, api_key=api_key, model=system_model, name="system", role="system"
         ).as_system_repair()
     return head, repair

@@ -12,12 +12,23 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from guide.games import rules_for
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
+from guide.observe import (
+    Asker,
+    Budget,
+    CapturePolicy,
+    Decision,
+    Observer,
+    app_of,
+    frame_window_key,
+    is_news,
+    window_key,
+)
 from guide.protocol import Envelope, EventType
 from guide.state import GameEventNote, StateStore
 from guide.statedb import StateDB
@@ -80,6 +91,9 @@ def to_input(env: Envelope, now: float) -> Input | None:
             return ResultArrived(correlation_id=env.correlation_id or env.id, data=dict(p))
         case "game.log":
             return GameEvent(kind=str(p.get("kind", "log")), now=now, data=dict(p))
+        case "screen.observed":
+            keys = ("activity", "summary", "game", "details")
+            return GameEvent(kind="screen", now=now, data={k: p.get(k) for k in keys})
         case "screen.classified":
             return ScreenClassified(
                 scene=str(p.get("scene", "")),
@@ -102,6 +116,9 @@ class Session:
         game: str | None = None,
         clock: Callable[[], float] = time.monotonic,
         db: StateDB | None = None,
+        policy: CapturePolicy | None = None,
+        observer_model: Asker | None = None,
+        budget: Budget | None = None,
     ) -> None:
         self.session_id = session_id
         self.hub = hub
@@ -119,6 +136,14 @@ class Session:
         self._head_trigger: Envelope | None = None
         self._last: Envelope | None = None  # 最後に処理した封筒(trace をつなぐのに使う)
         self._task: asyncio.Task[None] | None = None
+        # 画面: 撮ってよいかの判定と観察係
+        self.policy = policy or CapturePolicy(db=db)
+        self.observer: Observer | None = None
+        if observer_model is not None:
+            self.observer = Observer(observer_model, budget or Budget(), hub.publish)
+        self.window: dict[str, Any] | None = None
+        """目が今見ている手前のウィンドウ(key, title, process, allow)。"""
+        self._asking: set[asyncio.Task[None]] = set()
 
     # ---- 起動と停止 ------------------------------------------------------
 
@@ -127,7 +152,9 @@ class Session:
             self._task = asyncio.create_task(self._run(), name=f"session:{self.session_id}")
 
     async def aclose(self) -> None:
-        for t in (self._head_task, self._task):
+        if self.observer is not None:
+            await self.observer.aclose()
+        for t in (*self._asking, self._head_task, self._task):
             if t is not None:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -141,6 +168,12 @@ class Session:
             if task is not None and not task.done():
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+                continue
+            if self._asking:
+                await asyncio.gather(*self._asking, return_exceptions=True)
+                continue
+            if self.observer is not None and self.observer.busy:
+                await self.observer.wait_idle()
                 continue
             if self.inbox.empty():
                 return
@@ -169,6 +202,22 @@ class Session:
             self._dirty = True
         if env.type == "game.log" and not await self._game_log(env):
             return
+        match env.type:
+            case "window.focus":
+                await self._window_focus(env)
+                return
+            case "capture.permit":
+                if env.source == NERVE_SOURCE:  # システムモデルに聞いた答え
+                    await self._apply_permit(env, env.payload)
+                return
+            case "screen.frame":
+                self._frame(env)
+                return
+            case "screen.observed":
+                if not await self._observed(env):
+                    return
+            case _:
+                pass
         inp = to_input(env, self.clock())
         if inp is None:
             return
@@ -208,6 +257,148 @@ class Session:
         if not reduced.notable:
             self._emit_turn(self.state.phase, env, [])
         return reduced.notable
+
+    # ---- 画面(撮ってよいか → 観察係) ----------------------------------------
+
+    async def _window_focus(self, env: Envelope) -> None:
+        """目が「手前のウィンドウが変わった」と言ってきた。撮ってよいかを決めて目に返す。"""
+        p = env.payload
+        eye = env.source.split("@", 1)[0]
+        window = {
+            "key": str(p.get("key", "")),
+            "title": str(p.get("title") or ""),
+            "process": str(p.get("process") or ""),
+            "eye": eye,
+            "allow": None,
+        }
+        self.window = window
+        if self.observer is not None:
+            self.observer.forget_window()
+        if p.get("none"):
+            await self._apply_permit(
+                env, self._permit(window, Decision(False, "手前に何も無い", "rule"))
+            )
+            return
+        d = self.policy.decide(window)
+        if d.allow is not None:
+            await self._apply_permit(env, self._permit(window, d))
+            return
+        # システムモデルに文字だけで聞く(数秒かかる)。答えは capture.permit で受信箱に戻す
+        task = asyncio.create_task(self._ask_policy(env, dict(window)), name="capture-policy")
+        self._asking.add(task)
+        task.add_done_callback(self._asking.discard)
+
+    async def _ask_policy(self, env: Envelope, window: dict[str, Any]) -> None:
+        d = await self.policy.ask(window)
+        await self.hub.publish(
+            env.child(
+                "capture.permit",
+                NERVE_SOURCE,
+                correlation_id=env.id,
+                payload=self._permit(window, d),
+            )
+        )
+
+    @staticmethod
+    def _permit(window: dict[str, Any], d: Decision) -> dict[str, Any]:
+        return {
+            "key": window["key"],
+            "eye": window["eye"],
+            "allow": bool(d.allow),
+            "reason": d.reason,
+            "by": d.by,
+            "policy_key": window_key(window),
+            "game": d.game,
+        }
+
+    async def _apply_permit(self, cause: Envelope, permit: dict[str, Any]) -> None:
+        w = self.window
+        if w is None or w["key"] != permit.get("key"):
+            return  # 聞いているあいだに別のウィンドウに変わった
+        w["allow"] = bool(permit.get("allow"))
+        # どのゲームの記憶で見るか。名前が無ければプロセス名で分ける
+        w["group"] = str(permit.get("game") or "") or w["process"].lower()
+        # 手前のウィンドウだけ書き換える。ゲームの様子(activity など)は最後に見たものを残す
+        # (ダッシュボードで文字を打つと手前が変わるが、ゲームで起きていたことは変わらない)
+        facts: dict[str, Any] = {
+            "foreground": f"{w['title']} ({w['process']})" if w["allow"] else "撮らない画面",
+            "foreground_game": w["group"] if w["allow"] else None,
+        }
+        changed = self.store.apply({"facts": facts})
+        if changed:
+            self._dirty = True
+            await self._send_mouth(cause, "state.changed", changed)
+        log.info(
+            "capture %s: %s (%s)",
+            "allowed" if w["allow"] else "denied",
+            w["title"],
+            permit.get("reason"),
+        )
+        eye = str(permit.get("eye") or "eye-screen")
+        if cause.type == "capture.permit":
+            # システムモデルの答え。publish したときに記録済みなので、そのまま目へ転送する
+            await self.hub.send_to(eye, cause, record=False)
+        else:
+            out = cause.child(
+                "capture.permit", NERVE_SOURCE, correlation_id=cause.id, payload=permit
+            )
+            await self.hub.send_to(eye, out)
+        self._emit_turn(self.state.phase, cause, [])
+
+    def _frame(self, env: Envelope) -> None:
+        w = self.window
+        key = frame_window_key(env.payload)
+        if w is None or not w["allow"] or w["key"] != key:
+            log.warning("dropped a frame of a window that is not allowed: %s", key)
+            return
+        if self.observer is not None:
+            self.observer.offer(env, w.get("group"))
+
+    async def _observed(self, env: Envelope) -> bool:
+        """観察係の答えを状態ストアに当てる。頭に声をかけさせるなら True。"""
+        p = env.payload
+        if not p.get("ok"):
+            self.hub.emit(
+                {
+                    "kind": "note",
+                    "session_id": self.session_id,
+                    "text": f"観察係が失敗: {p.get('error')}",
+                }
+            )
+            return False
+        w = self.window
+        key = frame_window_key(p)
+        if w is None or w["key"] != key or not w["allow"]:
+            return False  # 見ているあいだに別のウィンドウに変わった
+        summary = str(p.get("summary") or "")
+        notable = bool(p.get("notable"))
+        db = self.db
+        if db is not None and not db.add_event(env, "screen", notable, summary):
+            return False  # 再送
+        group = str(p.get("group") or "") or app_of(p)
+        game = group
+        if notable or is_news(summary):
+            self.store.note_event(
+                GameEventNote(
+                    ts=env.ts.isoformat(), kind=f"screen:{game}", text=summary, notable=notable
+                )
+            )
+        self._dirty = True
+        # ゲーム(アプリ)ごとに最後に見た様子を覚える。2つ3つのゲームを行き来しても混ざらない
+        observed = dict(cast(dict[str, Any], self.store.facts.get("observed") or {}))
+        observed[group] = {
+            "game": p.get("game"),
+            "activity": p.get("activity") or None,
+            "playing": bool(p.get("playing")),
+            "seen_at": env.ts.isoformat(),
+            "seen": p.get("details") or {},
+        }
+        changed = self.store.apply({"facts": {"observed": observed}})
+        if changed:
+            await self._send_mouth(env, "state.changed", changed)
+        if not notable:
+            self._emit_turn(self.state.phase, env, [])
+        return notable
 
     def _flush(self) -> None:
         if self._dirty and self.db is not None:

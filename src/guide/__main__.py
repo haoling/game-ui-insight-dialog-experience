@@ -7,6 +7,7 @@
 - GUIDE_DB(状態ストアのSQLiteファイル。既定 guide.db。Dockerでは /data/guide.db)
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
+- 画面の観察係と「撮ってよいか」の設定は guide.observe.config.observe_from_env を参照
 - GUIDE_CHARACTER_FILE / GUIDE_GAME_PROFILE_FILE / GUIDE_ADVANCED_FILE(プロンプトの層2〜4)
 """
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +26,7 @@ from guide.dotenv import load_dotenv
 from guide.head import PromptLayers, head_from_env
 from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
+from guide.observe.config import observe_from_env
 from guide.session import SessionManager
 from guide.statedb import StateDB
 
@@ -46,6 +49,9 @@ class QuickExitServer(uvicorn.Server):
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=1)
 
 
+log = logging.getLogger("guide")
+
+
 def _read(name: str, default: str = "") -> str:
     path = os.environ.get(name)
     return Path(path).read_text(encoding="utf-8") if path else default
@@ -61,6 +67,7 @@ def layers_from_env() -> PromptLayers:
 
 def main() -> None:
     load_dotenv()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     host = os.environ.get("GUIDE_HOST", "127.0.0.1")
     port = int(os.environ.get("GUIDE_PORT", "8765"))
     record_dir = os.environ.get("GUIDE_RECORD_DIR")
@@ -72,8 +79,20 @@ def main() -> None:
     hub = Hub(recorder=recorder)
     db = StateDB(os.environ.get("GUIDE_DB") or "guide.db")
     head, system_repair = head_from_env()
+    policy, observer_model, budget = observe_from_env(db=db)
+    if observer_model is None:
+        log.warning("観察係なし(GUIDE_OBSERVER_MODEL が空): 画面の目のフレームは見ずに捨てます")
+    else:
+        log.info("観察係: %s、予算 $%.2f/時", observer_model.model, budget.per_hour)
     sessions = SessionManager(
-        hub, head, system_repair=system_repair, layers=layers_from_env(), db=db
+        hub,
+        head,
+        system_repair=system_repair,
+        layers=layers_from_env(),
+        db=db,
+        policy=policy,
+        observer_model=observer_model,
+        budget=budget,
     )
     app = create_app(hub, debug=debug, sessions=sessions)
     try:
