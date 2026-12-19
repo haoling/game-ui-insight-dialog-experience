@@ -21,6 +21,7 @@ import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.client.event.ScreenshotEvent;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -237,6 +238,29 @@ final class Sensor {
             d.add("dimension", brief.get("dimension"));
         }
         emit("death", message, d, true);
+    }
+
+    // ---- 「見て」 -----------------------------------------------------------
+
+    /** 「見て」と頼んだときにチャット欄に出す文。観察係にはこれを無視するよう伝えてある。 */
+    static final String LOOK_MESSAGE = "[GUIDE] 観察係に見せます";
+
+    /**
+     * Shift+スクショキー(既定 Shift+F2)。スクショは撮らずに、神経へ「今の画面を見て」と頼む。
+     * 神経は目にその場で1枚撮らせ、観察係が変化の有無にかかわらず見て、結果を頭に渡す。
+     * キーはゲームのスクショキーの設定に従う。
+     */
+    @SubscribeEvent
+    public void onScreenshot(ScreenshotEvent event) {
+        if (!Screen.hasShiftDown() || hub == null || !inWorld) {
+            return; // ふつうのスクショ。ハブに送らない設定(正解の評価中など)でもふつうに撮る
+        }
+        event.setCanceled(true);
+        event.setResultMessage(Component.literal(LOOK_MESSAGE));
+        Minecraft mc = Minecraft.getInstance();
+        JsonObject d = new JsonObject();
+        d.add("screen", Snapshots.screen(mc.screen, mc.player));
+        emit("look.request", "プレイヤーが「今の画面を見て」と頼んだ", d, true);
     }
 
     // ---- チャット ----------------------------------------------------------

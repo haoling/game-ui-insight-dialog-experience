@@ -50,11 +50,16 @@ kind は神経の latest.log 読み取り(`src/guide/games/minecraft.py`)と揃�
 | `advancement` | 進捗の達成 | `player`、`id`(`minecraft:story/smelt_iron` など)、`title`、`category` |
 | `chat` / `system` | チャット欄 | `player`・`message` / `message`・`key` |
 | `screen.open` / `screen.close` | 画面の出入り | `class`、`title`、`menu`(コンテナのメニューID)、`slots`(コンテナの中身) |
+| `look.request` | Shift+スクショキー(既定 Shift+F2) | `screen`(そのとき開いていた画面)。スクショは撮らない |
 | `player.state` | 状態 | 座標・ディメンション・バイオーム・体力・満腹度・経験値・ゲームモード・持ち物・視線の先 |
 
 正解の記録にだけ書くもの: 詳しい `player.state`(小数の座標・向き・インベントリ全体・装備・効果・開いている画面)、`overlay`(アクションバー)、`advancement.chat`(自分の進捗の告知。進捗そのものは `advancement` で出る)。
 
 自分の進捗は、チャットの告知ではなく達成状況の見比べで拾います。告知を切ったサーバーでも取れます。自分の死亡は死亡画面とチャットのうち先に来た方で1回だけ出します。
+
+## 「今の画面を見て」(Shift+スクショキー)
+
+ハブにつながっているとき、Shift+スクショキー(既定 Shift+F2)を押すと、スクショを撮らずに `look.request` を送ります。チャット欄に「[GUIDE] 観察係に見せます」と出ます。神経は画面の目にその場で1枚撮らせ(変化が無くても撮る)、観察係が予算の待ちをせず最優先で見て、結果を必ず頭に渡します。キーはゲームのスクショキーの設定に従います。Shift無しのスクショキーはふつうのスクショです。`hub.enabled = false` のときも、ふつうのスクショになります。
 
 ## 読めないもの
 

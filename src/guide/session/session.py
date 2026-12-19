@@ -61,6 +61,12 @@ log = logging.getLogger(__name__)
 NERVE_SOURCE = "nerve@hub"
 MOUTH = "mouth"
 SEER = "seer"
+SCREEN_EYE = "eye-screen"
+"""画面の目のコンポーネント名(guide-eye-screen)。"""
+LOOK_REQUEST = "look.request"
+"""「今の画面を見て」の game.log の kind。"""
+MANUAL = "manual"
+"""頼まれて撮ったフレームの reason。"""
 """よく見える目のコンポーネント名。"""
 
 
@@ -93,7 +99,10 @@ def to_input(env: Envelope, now: float) -> Input | None:
             return GameEvent(kind=str(p.get("kind", "log")), now=now, data=dict(p))
         case "screen.observed":
             keys = ("activity", "summary", "game", "details")
-            return GameEvent(kind="screen", now=now, data={k: p.get(k) for k in keys})
+            data = {k: p.get(k) for k in keys}
+            if p.get("reason") == "manual":
+                data["requested"] = True  # プレイヤーが「見て」と頼んだ画面
+            return GameEvent(kind="screen", now=now, data=data)
         case "screen.classified":
             return ScreenClassified(
                 scene=str(p.get("scene", "")),
@@ -200,6 +209,8 @@ class Session:
         if env.game and self.store.game is None:
             self.store.game = env.game
             self._dirty = True
+        if env.type == "game.log" and env.payload.get("kind") == LOOK_REQUEST:
+            await self._look_request(env)
         if env.type == "game.log" and not await self._game_log(env):
             return
         match env.type:
@@ -345,6 +356,19 @@ class Session:
             await self.hub.send_to(eye, out)
         self._emit_turn(self.state.phase, cause, [])
 
+    async def _look_request(self, env: Envelope) -> None:
+        """プレイヤーが「今の画面を見て」と頼んだ(MinecraftのShift+スクショキーなど)。
+        目にその場で1枚撮らせる。変化が無くても撮り、観察係は最優先で見て、結果を必ず頭に渡す。"""
+        req = env.child("capture.request", NERVE_SOURCE, correlation_id=env.id, payload={})
+        if not await self.hub.send_to(SCREEN_EYE, req):
+            self.hub.emit(
+                {
+                    "kind": "note",
+                    "session_id": self.session_id,
+                    "text": "「見て」と頼まれたが、画面の目がつながっていない",
+                }
+            )
+
     def _frame(self, env: Envelope) -> None:
         w = self.window
         key = frame_window_key(env.payload)
@@ -371,7 +395,8 @@ class Session:
         if w is None or w["key"] != key or not w["allow"]:
             return False  # 見ているあいだに別のウィンドウに変わった
         summary = str(p.get("summary") or "")
-        notable = bool(p.get("notable"))
+        # 頼まれて見たものは、変化が無くても頭に渡す
+        notable = bool(p.get("notable")) or p.get("reason") == MANUAL
         db = self.db
         if db is not None and not db.add_event(env, "screen", notable, summary):
             return False  # 再送

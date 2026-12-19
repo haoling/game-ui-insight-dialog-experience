@@ -51,6 +51,9 @@ OBSERVER_PROMPT = """\
 - タイトルにゲーム名があっても、攻略記事や動画を見ているだけのこともある。画像で確かめる
 - 画面に書いてある文字(通知、トースト、メッセージ、数値)は読んで details に入れる
 - 想像で埋めない。読めないものは読めないと書く
+- 送られた理由が manual のときは、プレイヤーが「今の画面を見て」と頼んだ。変化が無くても、
+  いま画面に何が出ているかを activity と details にしっかり書く。チャット欄の
+  「[GUIDE] 観察係に見せます」はこの頼みの表示なので、出来事として扱わない
 
 JSONで答える:
 {"activity": "いま何をしているか(一文)",
@@ -63,7 +66,8 @@ JSONで答える:
  "details": {読めた文字や数値}}
 """
 
-_RANK = {"new_window": 3, "change": 2, "keyframe": 1}
+_RANK = {"manual": 4, "new_window": 3, "change": 2, "keyframe": 1}
+"""manual はプレイヤーが「見て」と頼んだフレーム。何より先に、予算の待ちもせずに見る。"""
 
 
 def _priority(env: Envelope) -> tuple[int, float]:
@@ -218,7 +222,10 @@ class Observer:
 
     async def _run(self) -> None:
         try:
+            manual = self.pending is not None and self.pending.payload.get("reason") == "manual"
             wait = self.budget.wait()
+            if manual and wait != float("inf"):
+                wait = 0.0  # 頼まれたら待たせない(予算0で観察を切っているときだけは見ない)
             if wait > 0:
                 await asyncio.sleep(min(wait, 3600.0))
             env, self.pending = self.pending, None
