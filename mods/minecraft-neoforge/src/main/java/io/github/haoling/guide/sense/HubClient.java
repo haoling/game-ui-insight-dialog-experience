@@ -1,5 +1,7 @@
 package io.github.haoling.guide.sense;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.slf4j.Logger;
 
 import java.net.URI;
@@ -10,9 +12,10 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
- * ハブへのWebSocket。送るだけで、ハブから届くものは読み捨てる(エラー通知だけログに出す)。
+ * ハブへのWebSocket。ハブから届いた封筒は onEnvelope に渡す(別スレッドから呼ばれる)。
  *
  * <p>ゲームのスレッドを止めないよう、送信は専用スレッドで行う。つながらない間は古いものから捨てる
  * (感覚器は「今」が分かればよく、溜め込んでもしかたがない)。切れたら間隔を伸ばしながらつなぎ直す。
@@ -21,6 +24,7 @@ public final class HubClient implements AutoCloseable {
     private static final int QUEUE_LIMIT = 512;
 
     private final URI uri;
+    private final Consumer<JsonObject> onEnvelope;
     private final Logger log;
     private final BlockingQueue<String> queue = new LinkedBlockingQueue<>();
     private final Thread thread;
@@ -28,8 +32,9 @@ public final class HubClient implements AutoCloseable {
     private volatile boolean running = true;
     private volatile WebSocket socket;
 
-    public HubClient(URI uri, Logger log) {
+    public HubClient(URI uri, Logger log, Consumer<JsonObject> onEnvelope) {
         this.uri = uri;
+        this.onEnvelope = onEnvelope;
         this.log = log;
         this.thread = new Thread(this::run, "guide-sense-hub");
         this.thread.setDaemon(true);
@@ -105,6 +110,12 @@ public final class HubClient implements AutoCloseable {
                 buf.setLength(0);
                 if (text.startsWith("{\"error\"")) {
                     log.warn("[guide_sense] hub rejected an envelope: {}", text);
+                } else {
+                    try {
+                        onEnvelope.accept(JsonParser.parseString(text).getAsJsonObject());
+                    } catch (RuntimeException e) {
+                        log.debug("[guide_sense] ignored a message from the hub: {}", e.toString());
+                    }
                 }
             }
             ws.request(1);

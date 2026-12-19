@@ -62,6 +62,8 @@ NERVE_SOURCE = "nerve@hub"
 MOUTH = "mouth"
 SEER = "seer"
 SCREEN_EYE = "eye-screen"
+GAME_MOD = "mod"
+"""ゲーム内のMod(Minecraft の guide_sense)。返事をゲームのチャット欄に出す。"""
 """画面の目のコンポーネント名(guide-eye-screen)。"""
 LOOK_REQUEST = "look.request"
 """「今の画面を見て」の game.log の kind。"""
@@ -448,9 +450,12 @@ class Session:
             case Speak(utterance_id=utt, message=message):
                 self.store.remember("companion", message)
                 self._dirty = True
-                delivered = await self._send_mouth(
-                    cause, "tts.play", {"utterance_id": utt, "text": message}
+                play = cause.child(
+                    "tts.play", NERVE_SOURCE, payload={"utterance_id": utt, "text": message}
                 )
+                delivered = await self.hub.send_to(MOUTH, play)
+                # ゲーム内のチャット欄にも出す(Modがつながっていれば。表示だけで、声は口が出す)
+                await self.hub.send_to(GAME_MOD, play, record=not delivered)
                 if not delivered:
                     # 口がつながっていなければ文字だけで返したことにし、すぐ再生完了にする
                     await self.hub.publish(

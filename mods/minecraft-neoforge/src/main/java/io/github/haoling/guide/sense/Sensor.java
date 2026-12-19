@@ -17,7 +17,12 @@ import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.loading.FMLLoader;
 import net.neoforged.fml.loading.FMLPaths;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.Commands;
+import net.neoforged.neoforge.client.event.ClientChatEvent;
 import net.neoforged.neoforge.client.event.ClientChatReceivedEvent;
+import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
@@ -54,6 +59,7 @@ final class Sensor {
     private Set<String> doneAdvancements;
     private String player;
     private boolean inWorld;
+    private String chatPrefix = "@";
     private Screen currentScreen;
     private long lastDeathTick = Long.MIN_VALUE / 2;
 
@@ -79,7 +85,7 @@ final class Sensor {
         source = "mod@" + Envelope.sanitizeHost(host);
         if (Config.SEND_TO_HUB.get()) {
             try {
-                hub = new HubClient(URI.create(Config.HUB_URL.get()), log);
+                hub = new HubClient(URI.create(Config.HUB_URL.get()), log, this::onHubEnvelope);
             } catch (IllegalArgumentException e) {
                 log.error("[guide_sense] bad hub url {}", Config.HUB_URL.get(), e);
             }
@@ -91,6 +97,7 @@ final class Sensor {
                 log.error("[guide_sense] cannot open ground truth file", e);
             }
         }
+        chatPrefix = Config.CHAT_PREFIX.get();
         lastBrief = "";
     }
 
@@ -261,6 +268,81 @@ final class Sensor {
         JsonObject d = new JsonObject();
         d.add("screen", Snapshots.screen(mc.screen, mc.player));
         emit("look.request", "プレイヤーが「今の画面を見て」と頼んだ", d, true);
+    }
+
+    // ---- ゲーム内からGUIDEと話す ---------------------------------------------
+
+    /**
+     * /guide <文>。クライアント側のコマンドなので、サーバーには届かない。
+     */
+    @SubscribeEvent
+    public void onRegisterCommands(RegisterClientCommandsEvent event) {
+        event.getDispatcher().register(Commands.literal("guide")
+                .then(Commands.argument("text", StringArgumentType.greedyString())
+                        .executes(ctx -> {
+                            talk(StringArgumentType.getString(ctx, "text"));
+                            return 1;
+                        })));
+    }
+
+    /** チャット欄で記号(既定 @)から始めた文は、サーバーに送らずGUIDEに話しかける。 */
+    @SubscribeEvent
+    public void onChatSend(ClientChatEvent event) {
+        String msg = event.getMessage();
+        if (chatPrefix.isEmpty() || !msg.startsWith(chatPrefix)) {
+            return;
+        }
+        event.setCanceled(true);
+        talk(msg.substring(chatPrefix.length()));
+    }
+
+    /**
+     * 話しかける。ダッシュボードの「話しかける」欄と同じく、PTT押下 → PTT離す → 文字起こし確定 の3つで送る。
+     * 自分のチャット欄にだけ控えを出す(サーバーには何も送らない)。
+     */
+    private synchronized void talk(String raw) {
+        String text = raw.strip();
+        Minecraft mc = Minecraft.getInstance();
+        if (text.isEmpty()) {
+            return;
+        }
+        if (hub == null || !hub.connected()) {
+            show(mc, Component.literal("[GUIDE] 神経につながっていないので届きません").withStyle(ChatFormatting.RED));
+            return;
+        }
+        show(mc, Component.literal("[あなた → GUIDE] " + text).withStyle(ChatFormatting.GRAY));
+        String trace = Envelope.newTraceId();
+        JsonObject origin = new JsonObject();
+        origin.addProperty("origin", "minecraft");
+        hub.send(Envelope.event("ptt.down", Instant.now(), source, sessionId, trace, origin).toString());
+        hub.send(Envelope.event("ptt.up", Instant.now(), source, sessionId, trace, origin.deepCopy()).toString());
+        JsonObject said = new JsonObject();
+        said.addProperty("text", text);
+        said.addProperty("lang", "ja");
+        said.addProperty("confidence", 1.0);
+        said.addProperty("origin", "minecraft");
+        hub.send(Envelope.event("stt.final", Instant.now(), source, sessionId, trace, said).toString());
+    }
+
+    /** ハブから届いた封筒(別スレッド)。頭の返事(tts.play)を自分のチャット欄に出す。 */
+    private void onHubEnvelope(JsonObject env) {
+        if (!"tts.play".equals(env.has("type") ? env.get("type").getAsString() : "")) {
+            return;
+        }
+        JsonObject p = env.getAsJsonObject("payload");
+        if (p == null || !p.has("text")) {
+            return;
+        }
+        String text = p.get("text").getAsString();
+        Minecraft mc = Minecraft.getInstance();
+        mc.execute(() -> show(mc, Component.literal("[GUIDE] ").withStyle(ChatFormatting.AQUA)
+                .append(Component.literal(text).withStyle(ChatFormatting.WHITE))));
+    }
+
+    private static void show(Minecraft mc, Component c) {
+        if (mc.player != null) {
+            mc.gui.getChat().addMessage(c);
+        }
     }
 
     // ---- チャット ----------------------------------------------------------
