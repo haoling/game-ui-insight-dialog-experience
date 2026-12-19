@@ -55,6 +55,6 @@ def test_situation_for_results_and_events() -> None:
     assert "# 届いた結果" in text
     assert "スライム" in text
     ev = GameEvent(kind="death", now=0.0, data={"cause": "creeper"})
-    text = situation_text(store, InvokeHead(2, "event", None, (), event=ev))
+    text = situation_text(store, InvokeHead(2, "event", None, (), events=(ev,)))
     assert "ゲームのイベント: death" in text
     assert "speak を false" in text

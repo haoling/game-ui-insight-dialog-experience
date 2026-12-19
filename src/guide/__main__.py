@@ -8,6 +8,8 @@
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
 - 画面の観察係と「撮ってよいか」の設定は guide.observe.config.observe_from_env を参照
+- GUIDE_GATHER_SEC(ゲームのイベントをまとめて待つ秒数。既定 3。0 ですぐ頭を呼ぶ)
+- GUIDE_OBSERVER_HINTS(観察係にModやログの値を見せるか。既定 1。観察係だけの精度を測るときは 0)
 - GUIDE_CHARACTER_FILE / GUIDE_GAME_PROFILE_FILE / GUIDE_ADVANCED_FILE(プロンプトの層2〜4)
 """
 
@@ -29,6 +31,9 @@ from guide.hub import Hub, JsonlRecorder, create_app
 from guide.observe.config import observe_from_env
 from guide.session import SessionManager
 from guide.statedb import StateDB
+from guide.turn import TurnConfig
+
+DEFAULT_GATHER_SEC = 3.0
 
 
 class QuickExitServer(uvicorn.Server):
@@ -65,6 +70,14 @@ def layers_from_env() -> PromptLayers:
     )
 
 
+def turn_from_env() -> TurnConfig:
+    """GUIDE_GATHER_SEC を読む。
+
+    最初のゲームのイベントから何秒待って、同じ頃に来たイベントとまとめて頭を呼ぶか。
+    """
+    return TurnConfig(gather_sec=float(os.environ.get("GUIDE_GATHER_SEC") or DEFAULT_GATHER_SEC))
+
+
 def main() -> None:
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -93,6 +106,9 @@ def main() -> None:
         policy=policy,
         observer_model=observer_model,
         budget=budget,
+        turn=turn_from_env(),
+        observer_hints=os.environ.get("GUIDE_OBSERVER_HINTS", "1").lower()
+        not in ("0", "false", "no", "off"),
     )
     app = create_app(hub, debug=debug, sessions=sessions)
     try:

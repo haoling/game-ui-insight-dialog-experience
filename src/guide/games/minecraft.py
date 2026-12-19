@@ -168,6 +168,8 @@ NOTABLE = frozenset({"death", "advancement", "player.joined"})
 
 
 class MinecraftRules:
+    display_name: str | None = "Minecraft"
+
     def reduce(self, store: StateStore, payload: dict[str, Any]) -> Reduced:
         kind = str(payload.get("kind", "system"))
         raw_data = payload.get("data")

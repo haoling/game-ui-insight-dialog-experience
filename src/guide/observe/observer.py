@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import time
 from collections import deque
@@ -51,6 +52,12 @@ OBSERVER_PROMPT = """\
 - タイトルにゲーム名があっても、攻略記事や動画を見ているだけのこともある。画像で確かめる
 - 画面に書いてある文字(通知、トースト、メッセージ、数値)は読んで details に入れる
 - 想像で埋めない。読めないものは読めないと書く
+- 「Modやログが読んだ値」があれば、それはゲームの中から読んだ正確な値。
+  画面から数値を読み直さなくてよい。その分、Modやログには分からないこと
+  (見た目、周りの様子、何をしようとしていそうか、困っていそうか)を見る。
+  画面とModの値が食い違っていたら details の mismatch に書く
+- 「Modやログが伝えた最近の出来事」にある出来事(死亡、進捗など)は、相棒はもう知っている。
+  画面にその出来事が出ていても notable にしない
 
 JSONで答える:
 {"activity": "いま何をしているか(一文)",
@@ -159,6 +166,8 @@ class Observer:
         self._app = ""
         self._groups: dict[str, str] = {}
         """待っているフレームの id → どのゲームの記憶で見るか。"""
+        self._hints: dict[str, dict[str, Any]] = {}
+        """待っているフレームの id → Modやログが読んだ値(観察係に添える)。"""
         self._closed = False
 
     def memory(self, app: str) -> AppMemory:
@@ -179,13 +188,21 @@ class Observer:
     def previous(self) -> str | None:
         return self.memory(self._app).previous
 
-    def offer(self, env: Envelope, game: str | None = None) -> None:
-        """フレームを渡す。game はどのゲームの記憶で見比べるか(無ければプロセス名)。"""
+    def offer(
+        self, env: Envelope, game: str | None = None, hints: dict[str, Any] | None = None
+    ) -> None:
+        """フレームを渡す。game はどのゲームの記憶で見比べるか(無ければプロセス名)。
+
+        hints は Mod やログが読んだ値と最近の出来事。渡せば観察係に添えて見せる。
+        """
         key = frame_window_key(env.payload)
         self._groups[env.id] = game or app_of(env.payload)
+        if hints:
+            self._hints[env.id] = hints
         if len(self._groups) > 64:  # 見ずに捨てたフレームの分を掃除する
             keep = {e.id for e in (self.pending, env) if e is not None}
             self._groups = {k: v for k, v in self._groups.items() if k in keep}
+            self._hints = {k: v for k, v in self._hints.items() if k in keep}
         if key != self._window:
             # 別のウィンドウに変わった。前のウィンドウの待ちは捨てる(ゲームの記憶は残す)
             self._window = key
@@ -257,6 +274,16 @@ class Observer:
         if mem.recent:
             lines.append("最近の変化(古い順):")
             lines += [f"- {s}" for s in mem.recent]
+        hints = self._hints.get(env.id)
+        if hints:
+            values = json.dumps(hints.get("values") or {}, ensure_ascii=False, sort_keys=True)
+            lines.append(f"Modやログが読んだ値({hints.get('game')}): {values}")
+            events = cast(list[dict[str, Any]], hints.get("events") or [])
+            if events:
+                lines.append("Modやログが伝えた最近の出来事(古い順):")
+                lines += [
+                    f"- ({e.get('ago_sec')}秒前) [{e.get('kind')}] {e.get('text')}" for e in events
+                ]
         return "\n".join(lines)
 
     async def _observe(self, env: Envelope) -> None:
@@ -269,6 +296,8 @@ class Observer:
             "model": self.model.model,
             "group": self._group(env),
         }
+        if env.id in self._hints:
+            out["hints"] = self._hints[env.id]
         try:
             log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
             c = await asyncio.wait_for(
@@ -297,6 +326,7 @@ class Observer:
         out["budget"] = self.budget.snapshot()
         out["dropped"] = self.dropped
         self._groups.pop(env.id, None)
+        self._hints.pop(env.id, None)
         await self._publish(
             env.child("screen.observed", OBSERVER_SOURCE, correlation_id=env.id, payload=out)
         )

@@ -5,6 +5,7 @@ from guide.turn import (
     CancelHead,
     FinalizeStt,
     GameEvent,
+    GatherDue,
     HeadReply,
     Input,
     Interrupt,
@@ -19,7 +20,9 @@ from guide.turn import (
     SpeechStart,
     SttFinal,
     TtsDone,
+    TurnConfig,
     TurnState,
+    WaitGather,
     step,
 )
 from guide.turn.machine import Command
@@ -164,7 +167,7 @@ def test_proactive_respects_cooldown() -> None:
         trigger="event",
         utterance=None,
         results=(),
-        event=GameEvent("FSDJump", now=100.0),
+        events=(GameEvent("FSDJump", now=100.0),),
     )
     s, _ = run([HeadReply(1, speak=False)], s)
     s, cmds = run([GameEvent("FSDJump", now=110.0)], s)
@@ -183,3 +186,41 @@ def test_auto_read_from_classification_in_any_phase() -> None:
     assert cmds == [RequestRead("ff14.hunt_bill", "gamepc:ring:42")]
     _, cmds = run([ScreenClassified("ff14.map", "gamepc:ring:43", False)])
     assert cmds == []
+
+
+def test_events_close_together_are_gathered_into_one_head_call() -> None:
+    s = TurnState(config=TurnConfig(gather_sec=3.0))
+    death = GameEvent("death", now=100.0, data={"text": "Dev was slain by Zombie"})
+    screen = GameEvent("screen", now=102.0, data={"summary": "死亡画面が出た"})
+    s, cmds = step(s, death)
+    assert cmds == [WaitGather(3.0)]
+    assert s.phase is Phase.IDLE
+    s, cmds = step(s, screen)
+    assert cmds == []
+    s, cmds = step(s, GatherDue())
+    assert cmds == [InvokeHead(1, "event", None, (), events=(death, screen))]
+    assert s.gathering == ()
+    # 返事のあとに遅れて来た合図では何もしない
+    s, _ = step(s, HeadReply(1, speak=False))
+    _, cmds = step(s, GatherDue())
+    assert cmds == []
+
+
+def test_gathered_events_ride_along_when_the_player_speaks() -> None:
+    s = TurnState(config=TurnConfig(gather_sec=3.0))
+    death = GameEvent("death", now=100.0)
+    s, _ = step(s, death)
+    s, _ = run([SpeechStart(), SpeechEnd()], s)
+    s, cmds = step(s, SttFinal("いまの何?"))
+    assert cmds == [InvokeHead(1, "utterance", "いまの何?", (), events=(death,))]
+    _, cmds = step(s, GatherDue())
+    assert cmds == []
+
+
+def test_gathered_events_are_not_lost_after_an_empty_utterance() -> None:
+    s = TurnState(config=TurnConfig(gather_sec=3.0))
+    death = GameEvent("death", now=100.0)
+    s, _ = step(s, death)
+    s, _ = run([SpeechStart(), SpeechEnd()], s)
+    s, cmds = step(s, SttFinal(""))
+    assert cmds == [InvokeHead(1, "event", None, (), events=(death,))]

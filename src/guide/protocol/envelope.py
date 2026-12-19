@@ -38,6 +38,7 @@ EventType = Literal[
     "tts.stop",
     "tts.done",
     "state.changed",
+    "turn.gather",
 ]
 
 EVENT_TYPES: frozenset[str] = frozenset(get_args(EventType))

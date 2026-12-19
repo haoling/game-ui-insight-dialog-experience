@@ -193,6 +193,8 @@ class CapturePolicy:
         self.db = db
         self.model = model
         self._memory: dict[str, Decision] = {}
+        self.sensed_games: set[str] = set()
+        """Modやログが名乗ったゲーム名。システムモデルに同じ名前を使わせ、記憶を同じ箱にする。"""
 
     @classmethod
     def from_env(
@@ -260,7 +262,7 @@ class CapturePolicy:
 
     def known_games(self) -> list[str]:
         """これまでに名付けたゲーム。システムモデルに同じ名前を使わせるために見せる。"""
-        names = {d.game for d in self._memory.values() if d.game}
+        names = {d.game for d in self._memory.values() if d.game} | self.sensed_games
         if self.db is not None:
             names |= set(self.db.capture_games())
         return sorted(names)

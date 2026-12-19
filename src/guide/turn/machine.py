@@ -9,6 +9,8 @@
   (発話終了から声が出るまでに頭が呼ばれるのは1回だけ)
 - 頭の呼び出しを取り消しても、そこに含めた結果は失わない(キューに戻す)
 - 発話開始(PTT押下やVADの検出)はどの状態でも最優先
+- 待機中に来たゲームのイベントは、少し(TurnConfig.gather_sec)待って同じ頃に来た分とまとめ、
+  頭の呼び出し1回にする(Modの「死亡」と観察係の「死亡画面」で2回話さないため)
 """
 
 from __future__ import annotations
@@ -81,6 +83,11 @@ class GameEvent:
 
 
 @dataclass(frozen=True)
+class GatherDue:
+    """イベントをまとめて待つ時間(WaitGather)が過ぎた。"""
+
+
+@dataclass(frozen=True)
 class ScreenClassified:
     scene: str
     frame_ref: str
@@ -95,6 +102,7 @@ Input = (
     | TtsDone
     | ResultArrived
     | GameEvent
+    | GatherDue
     | ScreenClassified
 )
 
@@ -125,7 +133,8 @@ class InvokeHead:
     trigger: Trigger
     utterance: str | None
     results: tuple[ResultArrived, ...]
-    event: GameEvent | None = None
+    events: tuple[GameEvent, ...] = ()
+    """まとめたゲームのイベント(古い順)。trigger が event 以外でも、待っていた分は載せる。"""
 
 
 @dataclass(frozen=True)
@@ -146,6 +155,13 @@ class ApplyStateUpdate:
 
 
 @dataclass(frozen=True)
+class WaitGather:
+    """seconds 秒後に GatherDue を入れる(時計は呼び出し側が持つ)。"""
+
+    seconds: float
+
+
+@dataclass(frozen=True)
 class RequestRead:
     scene: str
     frame_ref: str
@@ -160,6 +176,7 @@ Command = (
     | RunTools
     | ApplyStateUpdate
     | RequestRead
+    | WaitGather
 )
 
 
@@ -169,6 +186,9 @@ Command = (
 @dataclass(frozen=True)
 class TurnConfig:
     proactive_cooldown_sec: float = 20.0
+    gather_sec: float = 0.0
+    """最初のイベントから何秒待って、同じ頃のイベントとまとめるか。0 ならすぐ呼ぶ。"""
+    gather_limit: int = 8
 
 
 @dataclass(frozen=True)
@@ -182,6 +202,8 @@ class TurnState:
     next_invocation: int = 1
     next_utterance: int = 1
     last_proactive_at: float | None = None
+    gathering: tuple[GameEvent, ...] = ()
+    """まとめて頭に渡すのを待っているイベント。"""
 
 
 def step(state: TurnState, inp: Input) -> tuple[TurnState, list[Command]]:
@@ -199,6 +221,10 @@ def step(state: TurnState, inp: Input) -> tuple[TurnState, list[Command]]:
         return state, cmds
     if isinstance(inp, SpeechStart):
         return _speech_start(state)
+    if isinstance(inp, GatherDue):
+        if state.phase is Phase.IDLE and state.gathering:
+            return _invoke(state, "event", None)
+        return state, []
 
     match state.phase:
         case Phase.IDLE:
@@ -248,16 +274,17 @@ def _invoke(
     state: TurnState,
     trigger: Trigger,
     utterance: str | None,
-    event: GameEvent | None = None,
 ) -> tuple[TurnState, list[Command]]:
     inv = state.next_invocation
     results = state.queue
+    events = state.gathering
     new_state = replace(
         state,
         phase=Phase.THINKING,
         in_flight=inv,
         in_flight_results=results,
         queue=(),
+        gathering=(),
         next_invocation=inv + 1,
     )
     return new_state, [
@@ -266,7 +293,7 @@ def _invoke(
             trigger=trigger,
             utterance=utterance,
             results=results,
-            event=event,
+            events=events,
         )
     ]
 
@@ -275,14 +302,26 @@ def _enter_idle(state: TurnState) -> tuple[TurnState, list[Command]]:
     state = replace(state, phase=Phase.IDLE)
     if state.queue:
         return _invoke(state, "result", None)
+    if state.gathering:
+        # 待っているあいだに話しかけられ、何も言わずに終わった。待っていた分をここで渡す
+        return _invoke(state, "event", None)
     return state, []
 
 
 def _maybe_proactive(state: TurnState, ev: GameEvent) -> tuple[TurnState, list[Command]]:
+    cfg = state.config
+    if state.gathering:
+        # まとめて待っているあいだに来た分。待ち時間はのばさない
+        if len(state.gathering) >= cfg.gather_limit:
+            return state, []
+        return replace(state, gathering=(*state.gathering, ev)), []
     last = state.last_proactive_at
-    if last is not None and ev.now - last < state.config.proactive_cooldown_sec:
+    if last is not None and ev.now - last < cfg.proactive_cooldown_sec:
         return state, []
-    return _invoke(replace(state, last_proactive_at=ev.now), "event", None, event=ev)
+    state = replace(state, last_proactive_at=ev.now, gathering=(ev,))
+    if cfg.gather_sec <= 0:
+        return _invoke(state, "event", None)
+    return state, [WaitGather(cfg.gather_sec)]
 
 
 def _on_head_reply(state: TurnState, reply: HeadReply) -> tuple[TurnState, list[Command]]:

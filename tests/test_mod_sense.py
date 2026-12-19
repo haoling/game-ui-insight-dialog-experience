@@ -43,12 +43,13 @@ async def test_mod_events_reach_the_state_store() -> None:
         await hub.publish(env)
         await mgr.wait_idle()
     store = mgr.sessions["main"].store
-    assert store.facts["player"] == "Dev"
-    assert store.facts["version"] == "1.21.1"
-    assert store.facts["server"] == "localhost:25565"
-    assert store.facts["dimension"] == "minecraft:overworld"
-    assert len(store.facts["pos"]) == 3
-    assert store.facts["screen"] == "DeathScreen"
+    mc = store.facts["sensed"]["Minecraft"]  # Modの値はゲーム名の箱に入る
+    assert mc["player"] == "Dev"
+    assert mc["version"] == "1.21.1"
+    assert mc["server"] == "localhost:25565"
+    assert mc["dimension"] == "minecraft:overworld"
+    assert len(mc["pos"]) == 3
+    assert mc["screen"] == "DeathScreen"
     assert store.progress["deaths"] == 1
     assert store.progress["last_death"] == "Dev was slain by Zombie"
     assert "Adventure" in store.progress["advancements"]
