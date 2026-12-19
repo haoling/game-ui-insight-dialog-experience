@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from importlib.resources import files
 from typing import Any
 
@@ -41,6 +42,24 @@ class PromptLayers:
         return "\n\n".join(p.strip() for p in parts if p.strip())
 
 
+EVENTS_SHOWN = 15
+
+
+def _ago(ts: str, now: datetime) -> str:
+    """ISO の時刻が now から何秒前か(「12秒前」「3分前」)。読めなければ「時刻不明」。"""
+    try:
+        sec = (now - datetime.fromisoformat(ts)).total_seconds()
+    except (TypeError, ValueError):
+        return "時刻不明"
+    if sec < 0:
+        return "いま"
+    if sec < 120:
+        return f"{int(sec)}秒前"
+    if sec < 7200:
+        return f"{int(sec // 60)}分前"
+    return f"{int(sec // 3600)}時間前"
+
+
 def _dump(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, sort_keys=True)
 
@@ -49,13 +68,23 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
     lines: list[str] = ["# いまの状況"]
     lines.append(f"ゲーム: {store.game or '不明'}")
     lines.append(f"ゴール: {store.goal or 'まだ決まっていない'}")
-    lines.append(f"facts: {_dump(store.facts)}")
+    now = datetime.now(UTC)
+    facts = dict(store.facts)
+    seen_at = facts.pop("seen_at", None)
+    seen = facts.pop("seen_details", None)
+    lines.append(f"facts: {_dump(facts)}")
     lines.append(f"進捗: {_dump(store.progress)}")
+    if seen_at:
+        lines.append("")
+        lines.append(f"# 観察係が最後に画面を見たとき({_ago(seen_at, now)})")
+        lines.append(f"様子: {store.facts.get('activity') or '不明'}")
+        if seen:
+            lines.append(f"画面に見えていたもの: {_dump(seen)}")
     if store.events:
         lines.append("")
-        lines.append("# 最近のゲームの出来事(古い順)")
-        for n in store.events[-10:]:
-            lines.append(f"- [{n.kind}] {n.text}")
+        lines.append("# 最近のゲームの出来事(古い順。かっこは何秒前か)")
+        for n in store.events[-EVENTS_SHOWN:]:
+            lines.append(f"- ({_ago(n.ts, now)}) [{n.kind}] {n.text}")
     lines.append("")
     lines.append("# recent(最近のやりとり。古い順)")
     if store.recent:

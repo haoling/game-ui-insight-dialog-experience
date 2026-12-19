@@ -65,7 +65,7 @@ async def test_game_window_is_allowed_observed_and_spoken_about() -> None:
     s = mgr.sessions["main"]
     assert s.store.facts["activity"] == "Minecraftをプレイ中"
     assert s.store.facts["playing"] is True
-    assert s.store.facts["window"] == f"{GAME.title} (javaw.exe)"
+    assert s.store.facts["foreground"] == f"{GAME.title} (javaw.exe)"
     assert head.calls == []  # 注目すべき変化ではないので頭は呼ばない
     grab.image = blank(200)
     t[0] = 5.0
@@ -91,7 +91,7 @@ async def test_private_window_is_not_captured_or_observed() -> None:
     assert [e.payload["allow"] for e in to_eye] == [False]
     assert grab.areas == [] and vlm.calls == []
     s = mgr.sessions["main"]
-    assert s.store.facts["window"] == "撮らない画面"  # タイトルも頭に見せない
+    assert s.store.facts["foreground"] == "撮らない画面"  # タイトルも頭に見せない
 
 
 async def test_unknown_window_is_asked_to_the_system_model() -> None:
@@ -134,3 +134,20 @@ async def test_observation_for_an_old_window_is_ignored() -> None:
     await tick()  # フレームは捨てられる
     assert vlm.calls == []
     assert s.store.facts.get("activity") is None
+
+
+async def test_switching_to_a_private_window_keeps_what_was_seen_in_the_game() -> None:
+    answers = [observation(activity="ネザーで探索中", details={"hotbar": ["seeds"]})]
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(answers=answers)
+    await tick()
+    await tick()
+    eye.watcher = ScriptedWatcher([CHAT])
+    await tick()  # 手前がチャットに(ダッシュボードで文字を打ったときも同じ)
+    s = mgr.sessions["main"]
+    assert s.store.facts["foreground"] == "撮らない画面"
+    assert s.store.facts["activity"] == "ネザーで探索中"  # ゲームの様子は残す
+    from guide.head.prompt import situation_text
+    from guide.turn import InvokeHead
+
+    text = situation_text(s.store, InvokeHead(1, "utterance", "なんか拾った", ()))
+    assert "観察係が最後に画面を見たとき" in text and "seeds" in text

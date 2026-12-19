@@ -25,6 +25,7 @@ from guide.observe import (
     Decision,
     Observer,
     frame_window_key,
+    is_news,
     window_key,
 )
 from guide.protocol import Envelope, EventType
@@ -60,7 +61,6 @@ NERVE_SOURCE = "nerve@hub"
 MOUTH = "mouth"
 SEER = "seer"
 """よく見える目のコンポーネント名。"""
-NO_CHANGE = ("変化なし", "変化はない", "変わっていない")
 
 
 def to_input(env: Envelope, now: float) -> Input | None:
@@ -314,11 +314,10 @@ class Session:
         if w is None or w["key"] != permit.get("key"):
             return  # 聞いているあいだに別のウィンドウに変わった
         w["allow"] = bool(permit.get("allow"))
+        # 手前のウィンドウだけ書き換える。ゲームの様子(activity など)は最後に見たものを残す
+        # (ダッシュボードで文字を打つと手前が変わるが、ゲームで起きていたことは変わらない)
         facts: dict[str, Any] = {
-            "window": f"{w['title']} ({w['process']})" if w["allow"] else "撮らない画面",
-            "activity": None if w["allow"] else "撮らない画面を見ている",
-            "game_on_screen": None,
-            "playing": False if not w["allow"] else None,
+            "foreground": f"{w['title']} ({w['process']})" if w["allow"] else "撮らない画面",
         }
         changed = self.store.apply({"facts": facts})
         if changed:
@@ -371,15 +370,17 @@ class Session:
         db = self.db
         if db is not None and not db.add_event(env, "screen", notable, summary):
             return False  # 再送
-        if notable or (summary and not summary.startswith(NO_CHANGE)):
+        if notable or is_news(summary):
             self.store.note_event(
                 GameEventNote(ts=env.ts.isoformat(), kind="screen", text=summary, notable=notable)
             )
         self._dirty = True
-        facts = {
+        facts: dict[str, Any] = {
             "activity": p.get("activity") or None,
             "game_on_screen": p.get("game"),
             "playing": bool(p.get("playing")),
+            "seen_at": env.ts.isoformat(),
+            "seen_details": p.get("details") or {},
         }
         changed = self.store.apply({"facts": facts})
         if changed:

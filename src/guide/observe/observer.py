@@ -98,7 +98,7 @@ def parse_observation(text: str) -> dict[str, Any]:
 _NO_NEWS = ("変化なし", "初回", "初めて", "最初の観察", "変わっていない")
 
 
-def _is_news(summary: str) -> bool:
+def is_news(summary: str) -> bool:
     """履歴に残す価値のある要約か(「変化なし」「初回観察」は残さない)。"""
     return bool(summary) and not any(w in summary for w in _NO_NEWS)
 
@@ -237,7 +237,7 @@ class Observer:
             log.info("observer: %s / %s", obs["activity"], obs["summary"])
             self.activity = obs["activity"] or self.activity
             self.previous = str(p["image"])
-            if _is_news(obs["summary"]):
+            if is_news(obs["summary"]):
                 self.recent.append(obs["summary"])
         except asyncio.CancelledError:
             raise

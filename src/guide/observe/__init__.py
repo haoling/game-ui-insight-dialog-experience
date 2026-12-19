@@ -12,6 +12,7 @@ from guide.observe.observer import (
     Asker,
     Observer,
     frame_window_key,
+    is_news,
     parse_observation,
 )
 from guide.observe.policy import CapturePolicy, Decision, window_key
@@ -24,6 +25,7 @@ __all__ = [
     "Decision",
     "Observer",
     "frame_window_key",
+    "is_news",
     "parse_observation",
     "window_key",
 ]
