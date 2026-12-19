@@ -31,7 +31,11 @@ def observe_from_env(
     system: Asker | None = None
     if e.get("GUIDE_SYSTEM_MODEL"):
         system = OpenAICompatHead(
-            base_url=base_url, api_key=api_key, model=e["GUIDE_SYSTEM_MODEL"], name="system"
+            base_url=base_url,
+            api_key=api_key,
+            model=e["GUIDE_SYSTEM_MODEL"],
+            name="system",
+            role="system",
         )
     observer: Asker | None = None
     if e.get("GUIDE_OBSERVER_MODEL"):
@@ -40,6 +44,7 @@ def observe_from_env(
             api_key=api_key,
             model=e["GUIDE_OBSERVER_MODEL"],
             name="observer",
+            role="observer",
             timeout=60.0,
         )
     budget = Budget(float(e.get("GUIDE_OBSERVER_BUDGET") or DEFAULT_PER_HOUR))

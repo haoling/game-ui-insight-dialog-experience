@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -16,6 +17,7 @@ from typing import Any, Protocol
 import httpx
 
 from guide.head.output import HEAD_OUTPUT_SCHEMA, SYSTEM_REPAIR_PROMPT, SystemRepair
+from guide.usage import METER, UsageMeter
 
 Messages = Sequence[Mapping[str, str]]
 
@@ -115,9 +117,14 @@ class OpenAICompatHead:
         structured: bool = True,
         timeout: float = 30.0,
         name: str = "openai",
+        role: str = "head",
         client: httpx.AsyncClient | None = None,
+        meter: UsageMeter | None = None,
     ) -> None:
         self.name = name
+        self.role = role
+        """使用量を数えるときの係(head / observer / system)。"""
+        self.meter = meter if meter is not None else METER
         self.model = model
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._api_key = api_key
@@ -131,17 +138,25 @@ class OpenAICompatHead:
         return h
 
     async def _post(self, body: dict[str, Any]) -> Completion:
-        res = await self._client.post(self._url, headers=self._headers(), json=body)
-        if res.status_code >= 400:
-            raise HeadError(f"HTTP {res.status_code}: {res.text[:500]}")
-        data = res.json()
+        started = time.monotonic()
+        usage: dict[str, Any] = {}
+        ok = False
         try:
-            text = data["choices"][0]["message"]["content"] or ""
-        except (KeyError, IndexError, TypeError) as e:
-            raise HeadError(f"unexpected response: {str(data)[:500]}") from e
-        return Completion(
-            text=text, model=data.get("model", self.model), usage=data.get("usage") or {}
-        )
+            res = await self._client.post(self._url, headers=self._headers(), json=body)
+            if res.status_code >= 400:
+                raise HeadError(f"HTTP {res.status_code}: {res.text[:500]}")
+            data = res.json()
+            usage = data.get("usage") or {}
+            try:
+                text = data["choices"][0]["message"]["content"] or ""
+            except (KeyError, IndexError, TypeError) as e:
+                raise HeadError(f"unexpected response: {str(data)[:500]}") from e
+            ok = True
+            return Completion(text=text, model=data.get("model", self.model), usage=usage)
+        finally:
+            # 取り消し(タイムアウト)や失敗も1回として数える
+            ms = round((time.monotonic() - started) * 1000)
+            self.meter.record(self.role, self.model, usage, ms, error=not ok)
 
     async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
         return await self.ask(messages, images, HEAD_OUTPUT_SCHEMA, "head_reply")
@@ -224,6 +239,6 @@ def head_from_env(env: Mapping[str, str] | None = None) -> tuple[Head, SystemRep
     system_model = e.get("GUIDE_SYSTEM_MODEL")
     if system_model:
         repair = OpenAICompatHead(
-            base_url=base_url, api_key=api_key, model=system_model, name="system"
+            base_url=base_url, api_key=api_key, model=system_model, name="system", role="system"
         ).as_system_repair()
     return head, repair

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ValidationError
 from guide.hub.core import Hub
 from guide.hub.observe import ObserverQueue, snapshot
 from guide.protocol import Envelope, EventType
+from guide.usage import METER
 
 if TYPE_CHECKING:
     from guide.session import SessionManager
@@ -57,9 +58,12 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
     app = FastAPI(title="GUIDE nerve hub", lifespan=lifespan)
     default_session = DEBUG_SESSION if debug else MAIN_SESSION
 
+    METER.listener = hub.emit
+
     def _snapshot() -> dict[str, Any]:
         snap = snapshot(hub)
         snap["sessions"] = sessions.snapshot() if sessions is not None else []
+        snap["usage"] = METER.snapshot()
         return snap
 
     debuggers = 0  # デバッグモードで開いているダッシュボードの数

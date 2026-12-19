@@ -147,6 +147,8 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 
 `GUIDE_DEBUG=1` で起動したときは、PTT押下や再生完了などのイベントを画面から発行できます。ダッシュボード自体が「デバッガ」というコンポーネントとしてハブにつながり、発行したイベントの source は `debugger@dashboard` になり、既定ではデバッグ用セッション(`debug`)に送られるので、プレイ中のセッションの状態は壊しません。
 
+「モデルと実費」の表には、頭・観察係・システムモデルが呼んだモデルごとに、回数(失敗も含む)・直近1時間と起動からの実費・平均の待ち時間が出ます。実費はAPIが返す `usage.cost`(OpenRouter)で、返さないAPIでは「不明」として数えます。行にカーソルを置くとトークン数が出ます。
+
 ## Minecraft の読み取りMod
 
 `mods/minecraft-neoforge` は、Minecraft(NeoForge)のクライアント専用Modです。死亡・進捗・チャット・開いている画面・プレイヤーの状態を、ログと同じ `game.log` の形でハブへ送ります(感覚器)。評価のときは、同じ内容を画面読み取りの正解としてJSONLに残せます。正解の記録は `guide.truth.Truth` で読み、フレームの時刻から「そのとき画面に何が出ていたか」を引けます。詳しくは [mods/minecraft-neoforge/README.md](mods/minecraft-neoforge/README.md) を見てください。
