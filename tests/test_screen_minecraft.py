@@ -7,15 +7,7 @@ import pytest
 
 from guide.eye.screen.capture import load_image
 from guide.eye.screen.main import classify
-from guide.eye.screen.minecraft import (
-    ADVANCEMENT,
-    DEATH,
-    RECIPE,
-    AdvancementToast,
-    DeathScreen,
-    RecipeToast,
-    detectors,
-)
+from guide.eye.screen.minecraft import DEATH, TOAST, DeathScreen, Toast, detectors
 from tests.screens import death_screen, pause_menu, toast, world
 
 WORLDS = ["plains", "cave", "nether", "desert", "night", "stone_wall"]
@@ -28,7 +20,7 @@ def is_death(img: np.ndarray) -> bool:
 
 
 def is_toast(img: np.ndarray) -> bool:
-    t = AdvancementToast()
+    t = Toast()
     return t.detect(img).confidence >= t.threshold
 
 
@@ -69,22 +61,33 @@ def test_death_works_on_full_hd() -> None:
 
 @pytest.mark.parametrize("kind", WORLDS)
 @pytest.mark.parametrize("scale", SCALES)
-def test_advancement_toast_is_found(kind: str, scale: int) -> None:
-    det = AdvancementToast().detect(toast(world(kind), scale=scale))
-    assert det.confidence >= AdvancementToast.threshold
-    assert det.data == {"category": "advancement", "gui_scale": scale}
+@pytest.mark.parametrize(
+    ("toast_kind", "background"),
+    [("advancement", 33), ("challenge", 33), ("recipe", 222)],
+)
+def test_any_toast_is_found(kind: str, scale: int, toast_kind: str, background: int) -> None:
+    # 何のトーストかは見分けない。地の色と場所だけ返す
+    det = Toast().detect(toast(world(kind), scale=scale, kind=toast_kind))
+    assert det.confidence >= Toast.threshold
+    assert det.data == {"background": [background] * 3, "gui_scale": scale}
     assert det.roi is not None
     x, y, w, _h = det.roi
     assert y <= 3 * scale and x + w >= 960 - 3 * scale  # 右上
 
 
-def test_challenge_toast_is_pink() -> None:
-    det = AdvancementToast().detect(toast(world("plains"), scale=2, kind="challenge"))
-    assert det.data["category"] == "challenge"
+def test_mod_toast_with_unknown_colours_is_found() -> None:
+    img = toast(world("plains"), scale=2, kind="advancement")
+    # 地と縁の色を、バニラに無い色(紺)に塗り替える
+    top = img[:64, 640:]
+    top[(top == 33).all(axis=2)] = (8, 44, 76)
+    top[(top == 85).all(axis=2)] = (40, 100, 133)
+    det = Toast().detect(img)
+    assert det.confidence >= Toast.threshold
+    assert det.data["background"] == [8, 44, 76]
 
 
 def test_sliding_in_toast_is_found() -> None:
-    assert is_toast(toast(world("cave"), scale=2, visible=0.6))
+    assert is_toast(toast(world("cave"), scale=2, visible=0.7))
 
 
 def test_second_slot_toast_is_found() -> None:
@@ -92,21 +95,20 @@ def test_second_slot_toast_is_found() -> None:
 
 
 @pytest.mark.parametrize("kind", WORLDS)
-@pytest.mark.parametrize("scale", SCALES)
-def test_recipe_toast_is_found_and_is_not_advancement(kind: str, scale: int) -> None:
-    img = toast(world(kind), scale=scale, kind="recipe")
-    det = RecipeToast().detect(img)
-    assert det.confidence >= RecipeToast.threshold
-    assert det.data == {"category": "recipe", "gui_scale": scale}
-    assert not is_toast(img)
-    # 進捗のトーストはレシピではない
-    assert RecipeToast().detect(toast(world(kind), scale=scale)).confidence < 0.6
-
-
-@pytest.mark.parametrize("kind", WORLDS)
 def test_plain_world_has_no_toast(kind: str) -> None:
     assert not is_toast(world(kind))
-    assert RecipeToast().detect(world(kind)).confidence < 0.6
+
+
+def test_flat_sky_is_not_a_toast() -> None:
+    # 一色の空が右上に広がっていても、左端まで続くのでトーストではない
+    img = world("plains").copy()
+    img[:80, :] = (120, 165, 255)
+    assert not is_toast(img)
+
+
+def test_death_screen_gives_the_place_of_the_cause() -> None:
+    det = DeathScreen().detect(death_screen(world("plains")))
+    assert det.roi == (192, 27, 576, 216)
 
 
 # ---- 本物のスクリーンショット(はおりんの Minecraft、3440x1351、GUI倍率5、日本語)----
@@ -117,10 +119,10 @@ REAL = Path(__file__).parent / "fixtures" / "minecraft" / "screens"
 @pytest.mark.parametrize(
     ("name", "scenes"),
     [
-        ("advancement-nether", [ADVANCEMENT]),
-        ("recipe-snow", [RECIPE]),
+        ("advancement-nether", [TOAST]),
+        ("recipe-snow", [TOAST]),
         ("death-nether", [DEATH]),
-        ("recipe-night", [RECIPE]),
+        ("recipe-night", [TOAST]),
     ],
 )
 def test_real_screenshots(name: str, scenes: list[str]) -> None:

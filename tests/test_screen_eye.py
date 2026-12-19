@@ -1,5 +1,7 @@
 """画面の目: 差分・場面の出入り・リングバッファ・封筒・--replay。"""
 
+import base64
+import io
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,7 +13,7 @@ from PIL import Image as PILImage
 from guide.eye.screen.diff import FrameDiff
 from guide.eye.screen.frame import Image, RingBuffer
 from guide.eye.screen.main import ScreenEye, parse_args, replay
-from guide.eye.screen.minecraft import ADVANCEMENT, DEATH, detectors
+from guide.eye.screen.minecraft import DEATH, TOAST, detectors
 from guide.eye.screen.scenes import Detection, SceneTracker
 from guide.protocol import Envelope
 from tests.screens import death_screen, toast, world
@@ -88,11 +90,16 @@ def test_toast_is_sent_with_its_place() -> None:
     frames = [jitter(base, i) for i in range(2)]
     frames += [jitter(toast(base, scale=2, visible=v), i) for i, v in enumerate((0.5, 1, 1, 1))]
     envs = run_all(make_eye(frames))
-    assert [e.payload["scene"] for e in envs] == [ADVANCEMENT]
+    assert [e.payload["scene"] for e in envs] == [TOAST]
     p = envs[0].payload
-    assert p["data"]["category"] == "advancement"
+    assert all(abs(c - 33) <= 3 for c in p["data"]["background"])  # 撮るたびの揺れは許す
     x, y, w, _h = p["roi"]
     assert x + w == 960 - 4 and y == 4  # 地の箱(外周と縁の内側)
+    # 切り抜きを載せる(頭が読む)
+    assert p["image"].startswith("data:image/jpeg;base64,")
+    raw = base64.b64decode(p["image"].split(",", 1)[1])
+    with PILImage.open(io.BytesIO(raw)) as im:
+        assert im.size == (p["roi"][2], p["roi"][3])
 
 
 def test_unchanged_frames_are_not_classified() -> None:
@@ -162,7 +169,7 @@ def test_replay_reports_each_image(tmp_path: Path) -> None:
     assert [(r["file"], r["scenes"]) for r in rows] == [
         ("a.png", []),
         ("b.png", [DEATH]),
-        ("c.png", [ADVANCEMENT]),
+        ("c.png", [TOAST]),
     ]
     assert "gamut" in rows[1]["detail"][DEATH]["cues"]
 

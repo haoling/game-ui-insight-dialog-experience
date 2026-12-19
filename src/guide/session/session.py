@@ -90,6 +90,7 @@ def to_input(env: Envelope, now: float, *, notable: bool = False) -> Input | Non
                 notable=notable,
                 now=now,
                 data=dict(cast(dict[str, Any], data)) if isinstance(data, dict) else {},
+                image=str(p["image"]) if p.get("image") else None,
             )
         case _:
             return None
@@ -302,6 +303,7 @@ class Session:
             self.store.remember("player", cmd.utterance)
             self._dirty = True
         messages = build_messages(self.layers, self.store, cmd)
+        images = [cmd.event.image] if cmd.event is not None and cmd.event.image else []
         invoke = cause.child(
             "head.invoke",
             NERVE_SOURCE,
@@ -312,21 +314,26 @@ class Session:
                 "results": len(cmd.results),
                 "model": self.head.model,
                 "messages": messages,
+                "images": len(images),
             },
         )
         await self.hub.publish(invoke)
         self._head_task = asyncio.create_task(
-            self._call_head(cmd.invocation_id, messages, invoke),
+            self._call_head(cmd.invocation_id, messages, invoke, images),
             name=f"head:{self.session_id}:{cmd.invocation_id}",
         )
 
     async def _call_head(
-        self, invocation_id: int, messages: list[dict[str, str]], invoke: Envelope
+        self,
+        invocation_id: int,
+        messages: list[dict[str, str]],
+        invoke: Envelope,
+        images: list[str] | None = None,
     ) -> None:
         started = time.monotonic()
         payload: dict[str, Any] = {"invocation_id": invocation_id}
         try:
-            completion = await self.head.complete(messages)
+            completion = await self.head.complete(messages, images or ())
             parsed = await parse_head_output(completion.text, self.system_repair)
             payload |= {"model": completion.model, "usage": completion.usage}
             if parsed.output is not None:

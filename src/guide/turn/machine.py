@@ -78,6 +78,8 @@ class GameEvent:
     kind: str
     now: float
     data: dict[str, Any] = field(default_factory=dict[str, Any])
+    image: str | None = None
+    """頭に見せる画像(画面の切り抜きの data URI)。"""
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,7 @@ class ScreenClassified:
     """True なら能動発話のきっかけにする(game.log の GameEvent と同じ扱い)。"""
     now: float = 0.0
     data: dict[str, Any] = field(default_factory=dict[str, Any])
+    image: str | None = None
 
 
 Input = (
@@ -201,7 +204,9 @@ def step(state: TurnState, inp: Input) -> tuple[TurnState, list[Command]]:
         if inp.auto_read:
             cmds.append(RequestRead(scene=inp.scene, frame_ref=inp.frame_ref))
         if inp.notable and state.phase is Phase.IDLE:
-            ev = GameEvent(kind=f"screen:{inp.scene}", now=inp.now, data=dict(inp.data))
+            ev = GameEvent(
+                kind=f"screen:{inp.scene}", now=inp.now, data=dict(inp.data), image=inp.image
+            )
             state, more = _maybe_proactive(state, ev)
             cmds.extend(more)
         return state, cmds

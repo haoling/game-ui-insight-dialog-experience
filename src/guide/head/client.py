@@ -32,7 +32,9 @@ class Head(Protocol):
     """head.reply の source に使う(head@<name>)。"""
     model: str
 
-    async def complete(self, messages: Messages) -> Completion: ...
+    async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
+        """images は最後の user メッセージに添える画像(data URI か URL)。"""
+        ...
 
 
 _UTTERANCE_RE = re.compile(r"^プレイヤーに話しかけられた: (.*)$", re.MULTILINE)
@@ -60,6 +62,20 @@ def fake_reply(messages: Messages) -> str:
     return json.dumps({"speak": False, "message": "", "tool_calls": [], "state_update": {}})
 
 
+def with_images(messages: Messages, images: Sequence[str]) -> list[dict[str, Any]]:
+    """最後の user メッセージを、文字と画像の組(OpenAI互換の content parts)にする。"""
+    out: list[dict[str, Any]] = [dict(m) for m in messages]
+    if not images:
+        return out
+    for m in reversed(out):
+        if m.get("role") == "user":
+            parts: list[dict[str, Any]] = [{"type": "text", "text": m.get("content", "")}]
+            parts += [{"type": "image_url", "image_url": {"url": url}} for url in images]
+            m["content"] = parts
+            break
+    return out
+
+
 class FakeHead:
     """偽物の頭。replies を渡すとその順に返し、尽きたら fake_reply に戻る。"""
 
@@ -74,9 +90,11 @@ class FakeHead:
         self._replies = list(replies)
         self._responder = responder
         self.calls: list[list[dict[str, str]]] = []
+        self.images: list[list[str]] = []
 
-    async def complete(self, messages: Messages) -> Completion:
+    async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
         self.calls.append([dict(m) for m in messages])
+        self.images.append(list(images))
         text = self._replies.pop(0) if self._replies else self._responder(messages)
         return Completion(text=text, model=self.model)
 
@@ -125,8 +143,8 @@ class OpenAICompatHead:
             text=text, model=data.get("model", self.model), usage=data.get("usage") or {}
         )
 
-    async def complete(self, messages: Messages) -> Completion:
-        body: dict[str, Any] = {"model": self.model, "messages": [dict(m) for m in messages]}
+    async def complete(self, messages: Messages, images: Sequence[str] = ()) -> Completion:
+        body: dict[str, Any] = {"model": self.model, "messages": with_images(messages, images)}
         if self._structured:
             body["response_format"] = {
                 "type": "json_schema",

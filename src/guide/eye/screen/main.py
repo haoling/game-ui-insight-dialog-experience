@@ -1,7 +1,9 @@
 """画面の目: ``guide-eye-screen``。
 
 画面を撮り続け、変化があったフレームだけ画面分類にかけ、場面に入った瞬間に
-screen.classified を神経のハブ(WS)へ送る。今は Minecraft の死亡画面と進捗のトーストだけ。
+screen.classified を神経のハブ(WS)へ送る。今は Minecraft の死亡画面と、右上のトースト
+(種類は問わない)だけ。
+見つけた場所の切り抜きを載せて送り、何が書いてあるかは頭(VLM)が読む。
 
 設定(引数か環境変数):
 - ``--game`` / GUIDE_GAME: どのゲームの検出器を使うか(今は minecraft だけ)
@@ -125,6 +127,7 @@ class ScreenEye:
         }
         if det.roi is not None:
             payload["roi"] = list(det.roi)
+            payload["image"] = crop_data_uri(frame.image, det.roi)
         if self.save_dir is not None:
             payload["saved"] = str(self._save(frame, det))
         return Envelope(
@@ -155,6 +158,32 @@ class ScreenEye:
         }
         (folder / f"{stem}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
         return path
+
+
+CROP_MAX_WIDTH = 640
+
+
+def crop_data_uri(image: Image, roi: tuple[int, int, int, int]) -> str:
+    """roi を切り抜いて縮め、JPEG の data URI にする。頭(VLM)に見せる用。
+
+    フレームの本体は目に置いたままにする決まりだが、切り抜きは小さい(数十KB)ので
+    封筒に載せる。これで目と神経のあいだに画像の取り寄せの仕組みが要らない。
+    """
+    import base64
+    import io
+
+    from PIL import Image as PILImage
+
+    x, y, w, h = roi
+    im = PILImage.fromarray(image[y : y + h, x : x + w])
+    if im.width > CROP_MAX_WIDTH:
+        im = im.resize(
+            (CROP_MAX_WIDTH, max(1, round(im.height * CROP_MAX_WIDTH / im.width))),
+            PILImage.Resampling.LANCZOS,
+        )
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 # ---- 実行 ------------------------------------------------------------------

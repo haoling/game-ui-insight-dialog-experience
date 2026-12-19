@@ -163,7 +163,7 @@ def _ev(kind: str, ll: LogLine, text: str, **data: Any) -> dict[str, Any]:
 
 ADVANCEMENT_KEEP = 30
 SAME_EVENT_SEC = 15.0
-"""ログと画面の両方から同じ出来事が届いたとみなす間(死亡・進捗)。二重に数えず、二度話さない。"""
+"""ログと画面の両方から同じ死亡が届いたとみなす間。二重に数えず、二度話さない。"""
 NOTABLE = frozenset({"death", "advancement", "player.joined"})
 """頭が自分から話すきっかけにする kind。それ以外は状態ストアに入れるだけ。"""
 
@@ -224,10 +224,6 @@ class MinecraftRules:
                     else:
                         done.append(title)
                         progress["advancements"] = done[-ADVANCEMENT_KEEP:]
-                    if _recent(store, "advancement.screen", ts):
-                        notable = False  # 画面のトーストで知らせた
-                    if ts is not None:
-                        marks["advancement.log"] = ts.isoformat()
             case _:
                 pass
         return _reduced(facts, progress, marks, notable, text)
@@ -238,8 +234,6 @@ class MinecraftRules:
         画面からは「誰が」は分からないが、写っているのは自分の画面なので自分の出来事とみなす。
         """
         scene = str(payload.get("scene", ""))
-        raw_data = payload.get("data")
-        data = cast(dict[str, Any], raw_data) if isinstance(raw_data, dict) else {}
         progress: dict[str, Any] = {}
         marks: dict[str, str] = {}
         notable = bool(payload.get("notify", True))
@@ -251,20 +245,10 @@ class MinecraftRules:
                 else:
                     progress["deaths"] = int(store.progress.get("deaths", 0)) + 1
                 marks["death.screen"] = ts.isoformat()
-            case "minecraft.advancement":
-                challenge = data.get("category") == "challenge"
-                text = "挑戦達成のトーストが出た" if challenge else "進捗達成のトーストが出た"
-                text += "(名前はまだ読んでいない)"
-                if _recent(store, "advancement.log", ts):
-                    notable = False
-                else:
-                    progress["advancements_seen"] = (
-                        int(store.progress.get("advancements_seen", 0)) + 1
-                    )
-                marks["advancement.screen"] = ts.isoformat()
-            case "minecraft.recipe":
-                text = "新レシピ解禁のトーストが出た"
-                progress["recipes_seen"] = int(store.progress.get("recipes_seen", 0)) + 1
+            case "minecraft.toast":
+                # 何のトーストかは画面の目では分からない。切り抜きを見た頭が読んで判断する
+                text = "右上にトーストが出た(切り抜きを頭に渡した)"
+                progress["toasts_seen"] = int(store.progress.get("toasts_seen", 0)) + 1
             case _:
                 text = f"画面: {scene}"
         return _reduced({}, progress, marks, notable, text)

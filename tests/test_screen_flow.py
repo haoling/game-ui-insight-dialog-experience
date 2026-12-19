@@ -114,16 +114,19 @@ async def test_log_first_then_screen_is_counted_once() -> None:
     await mgr.aclose()
 
 
-async def test_advancement_toast_counts_and_marks_challenge() -> None:
-    clock = [100.0]
-    hub, mgr, head, _ = await setup(clock=clock)
-    await hub.publish(screen("minecraft.advancement", 0, category="challenge"))
+async def test_toast_crop_is_shown_to_the_head() -> None:
+    hub, mgr, head, _ = await setup()
+    env = screen("minecraft.toast", 0, background=[33, 33, 33], gui_scale=2)
+    env = env.model_copy(
+        update={"payload": {**env.payload, "image": "data:image/jpeg;base64,AAAA"}}
+    )
+    await hub.publish(env)
     await mgr.wait_idle()
     store = mgr.sessions["main"].store
-    assert store.progress["advancements_seen"] == 1
-    assert store.events[-1].text.startswith("挑戦達成のトースト")
+    assert store.progress["toasts_seen"] == 1
     assert len(head.calls) == 1
-    assert '"category": "challenge"' in head.calls[0][1]["content"]
+    assert head.images == [["data:image/jpeg;base64,AAAA"]]
+    assert "添付の画像は" in head.calls[0][1]["content"]
     await mgr.aclose()
 
 
@@ -160,18 +163,5 @@ async def test_toast_eye_to_store() -> None:
         for env in envs:
             await hub.publish(env)
     await mgr.wait_idle()
-    assert mgr.sessions["main"].store.progress["advancements_seen"] == 1
-    await mgr.aclose()
-
-
-async def test_recipe_is_counted_but_not_announced() -> None:
-    hub, mgr, head, _ = await setup()
-    env = screen("minecraft.recipe", 0, category="recipe")
-    env = env.model_copy(update={"payload": {**env.payload, "notify": False}})
-    await hub.publish(env)
-    await mgr.wait_idle()
-    store = mgr.sessions["main"].store
-    assert store.progress["recipes_seen"] == 1
-    assert store.events[-1].text == "新レシピ解禁のトーストが出た"
-    assert head.calls == []
+    assert mgr.sessions["main"].store.progress["toasts_seen"] == 1
     await mgr.aclose()

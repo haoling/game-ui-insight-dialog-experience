@@ -5,18 +5,14 @@
 - 死亡画面(DeathScreen)は、ゲームの絵の上に縦のグラデーション
   ``fillGradient(0, 0, w, h, 0x60500000, 0xA0803030)`` を重ね、その上に白い題字
   (You Died! / 死んでしまった!)と、灰色のボタン2つ(幅200・高さ20、GUI座標)を描く
-- 進捗のトースト(``toast/advancement.png``、160x32)は、地が (33,33,33)、縁が (85,85,85)、
-  外周が黒。題字は進捗・目標が黄 0xFFFF00、挑戦が桃 0xFF88FF、名前は白。右上から滑り込む
-- 新レシピ解禁のトースト(``toast/recipe.png``)は、形は同じで地が (222,222,222)、縁が
-  (170,170,170)。題字は紫 0x500050、説明は黒
+- トースト(進捗・レシピなど)は、右上から滑り込む 160x32 の箱。地は一色で塗られている
 
-どちらもゲームの言語やGUIの大きさに左右されないよう、文字は読まずに色と配置で決める。
-進捗の名前を読むのは、よく見える目(VLM)の仕事にする(``roi`` を添える)。
+ゲームの言語やGUIの大きさに左右されないよう、文字は読まずに色と配置で決める。
+何が書いてあるかは、``roi`` の切り抜きを頭(VLM)に見せて読ませる。死亡画面も死因の文を
+切り抜いて渡す。
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -25,8 +21,7 @@ from guide.eye.screen.frame import Image
 from guide.eye.screen.scenes import Detection, Detector
 
 DEATH = "minecraft.death"
-ADVANCEMENT = "minecraft.advancement"
-RECIPE = "minecraft.recipe"
+TOAST = "minecraft.toast"
 
 _F = NDArray[np.float32]
 _B = NDArray[np.bool_]
@@ -141,14 +136,15 @@ class DeathScreen:
                 _clip01((redness - self.min_redness) / 30.0),
                 _clip01((ui_rows - self.min_ui_rows) / 0.05),
             )
-        return Detection(scene=self.scene, confidence=conf, cues=cues)
+        # 題字・死因・点数のあたり(頭に見せて死因を読ませる)
+        roi = None
+        if ok:
+            h0, w0 = image.shape[:2]
+            roi = (int(w0 * 0.2), int(h0 * 0.05), int(w0 * 0.6), int(h0 * 0.4))
+        return Detection(scene=self.scene, confidence=conf, cues=cues, roi=roi)
 
 
-# ---- 進捗のトースト ------------------------------------------------------------
-
-_YELLOW = (255, 255, 0)
-_PINK = (255, 136, 255)
-_PURPLE = (80, 0, 80)
+# ---- トースト ------------------------------------------------------------------
 
 
 def _longest_run(mask: _B) -> tuple[int, int] | None:
@@ -165,100 +161,116 @@ def _longest_run(mask: _B) -> tuple[int, int] | None:
     return best
 
 
-def _near(px: NDArray[np.int16], color: tuple[int, int, int], tol: int) -> _B:
-    c = np.array(color, dtype=np.int16)
-    return np.all(np.abs(px - c) <= tol, axis=2)
+def _near(px: NDArray[np.int16], color: NDArray[np.int16], tol: int) -> _B:
+    return np.all(np.abs(px - color) <= tol, axis=2)
 
 
 class Toast:
-    """右上のトースト。「地が決まった色の横長の箱」と「その中の上半分にある題字の色」を探す。
+    """右上のトースト(進捗・レシピ・チュートリアル・Modの通知など、種類は問わない)。
 
-    箱の高さからGUIの大きさも分かる(32ピクセル x GUIの倍率)。種類ごとに地と題字の色を変えて使う。
+    何のトーストかは見分けない。「右端に貼りついた、一色で塗られた横長の箱があり、中に文字や絵が
+    ある」ことだけを見て、箱の場所(``roi``)を返す。中身は切り抜きを頭(VLM)に見せて読ませる。
+
+    バニラのトーストは 160x32(GUI座標)で、地は一色(進捗 33、レシピ 222 など)。
+    Modのトーストも地が一色なら同じように拾える。
     """
 
-    scene: str
-    background: int
-    titles: dict[str, tuple[int, int, int]]
-    """題字の色 → data.category。"""
+    scene = TOAST
     threshold = 0.6
     auto_read = False
     notify = True
 
-    def __init__(self, *, min_fill: float = 0.45, min_title_px: int = 6) -> None:
+    def __init__(
+        self,
+        *,
+        min_fill: float = 0.45,
+        min_aspect: float = 3.0,
+        max_aspect: float = 8.0,
+        min_content: float = 0.02,
+        candidates: int = 12,
+    ) -> None:
         self.min_fill = min_fill
-        self.min_title_px = min_title_px
+        self.min_aspect = min_aspect
+        self.max_aspect = max_aspect
+        self.min_content = min_content
+        self.candidates = candidates
 
     def detect(self, image: Image) -> Detection:
         h0, w0 = image.shape[:2]
         x_off = w0 // 2
         region = image[: max(1, int(h0 * 0.3)), x_off:].astype(np.int16)
-        c = self.background
-        bg = _near(region, (c, c, c), 4)
-        none = Detection(scene=self.scene, confidence=0.0, cues={"bg_px": float(bg.sum())})
-        if bg.sum() < 50:
-            return none
+        rw = int(region.shape[1])
+        # 地の色の候補: 右上の範囲でよく出る色(一色で塗られた箱なら上位に来る)。
+        # 撮り方で少し揺れても同じ色とみなすよう、各色を上位5bitで数え、桶の平均色を使う
+        # トーストは右端に貼りつくので、色を数えるのは右の端の帯だけでよい
+        flat = region[:, -max(8, rw // 4) :].reshape(-1, 3)
+        q = flat >> 3
+        key = (q[:, 0].astype(np.int32) << 10) | (q[:, 1].astype(np.int32) << 5) | q[:, 2]
+        counts = np.bincount(key, minlength=1 << 15)
+        best: Detection = Detection(scene=self.scene, confidence=0.0)
+        for k in np.argsort(-counts)[: self.candidates].tolist():
+            if int(counts[k]) < 100:
+                break
+            color = np.round(flat[key == k].mean(axis=0)).astype(np.int16)
+            det = self._box(region, color, x_off, rw)
+            if det is not None and det.confidence > best.confidence:
+                best = det
+        return best
+
+    def _box(
+        self, region: NDArray[np.int16], color: NDArray[np.int16], x_off: int, rw: int
+    ) -> Detection | None:
+        bg = _near(region, color, 6)
         rows = _longest_run(bg.sum(axis=1) >= 3)
-        cols = _longest_run(bg.sum(axis=0) >= 3)
-        if rows is None or cols is None:
-            return none
-        (y0, y1), (x0, x1) = rows, cols
+        if rows is None:
+            return None
+        y0, y1 = rows
+        cols = _longest_run(bg[y0:y1].sum(axis=0) >= max(2, (y1 - y0) // 3))
+        if cols is None:
+            return None
+        x0, x1 = cols
         bh, bw = y1 - y0, x1 - x0
-        if bh < 12 or bw < 2 * bh:
-            return Detection(
-                scene=self.scene, confidence=0.0, cues={"box_h": float(bh), "box_w": float(bw)}
-            )
+        if bh < 12 or x0 == 0:
+            return None  # 小さすぎる。範囲の左端まで続くのは空や地形
+        aspect = bw / bh
+        right_gap = rw - x1
         box = region[y0:y1, x0:x1]
         fill = float(bg[y0:y1, x0:x1].mean())
-        upper = box[: max(1, bh // 2)]
-        counts = {cat: int(_near(upper, color, 40).sum()) for cat, color in self.titles.items()}
-        title_px = sum(counts.values())
-        cues: dict[str, float] = {
+        content = float((np.abs(box - color).sum(axis=2) > 90).mean())
+        # 箱の外: 左と下は地の色ではない(縁で区切られている)。雪原のように地と似た色が
+        # 隣にあっても通るよう、半分までは許す
+        left = float(bg[y0:y1, max(0, x0 - 3) : x0].mean())
+        below = float(bg[y1 : y1 + 3, x0:x1].mean()) if y1 < region.shape[0] else 0.0
+        cues = {
             "fill": fill,
-            "title_px": float(title_px),
-            "aspect": bw / bh,
+            "aspect": aspect,
+            "content": content,
+            "right_gap": float(right_gap),
+            "edge": max(left, below),
             "box_h": float(bh),
         }
-        if fill < self.min_fill or title_px < self.min_title_px:
-            conf = 0.5 * min(_clip01(fill / self.min_fill), _clip01(title_px / self.min_title_px))
-            return Detection(scene=self.scene, confidence=conf, cues=cues)
-        conf = 0.6 + 0.4 * min(
-            _clip01((fill - self.min_fill) / 0.25),
-            _clip01(title_px / (self.min_title_px * 5)),
+        ok = (
+            self.min_aspect <= aspect <= self.max_aspect
+            and right_gap <= max(8, bh // 3)
+            and fill >= self.min_fill
+            and content >= self.min_content
+            and left < 0.5
+            and below < 0.5
         )
-        data: dict[str, Any] = {
-            "category": max(counts, key=lambda k: counts[k]),
-            # 地の箱は外周と縁の分だけ32より少し低い
-            "gui_scale": max(1, round(bh / 28)),
-        }
+        if not ok:
+            return Detection(scene=self.scene, confidence=0.3 * min(1.0, fill), cues=cues)
+        conf = 0.6 + 0.4 * min(
+            _clip01((fill - self.min_fill) / 0.3), _clip01(content / (self.min_content * 4))
+        )
+        r, g, b = (int(v) for v in color.tolist())
         return Detection(
             scene=self.scene,
             confidence=conf,
-            data=data,
+            data={"background": [r, g, b], "gui_scale": max(1, round(bh / 28))},
             roi=(x_off + x0, y0, bw, bh),
             cues=cues,
         )
 
 
-class AdvancementToast(Toast):
-    """進捗のトースト。地 (33,33,33)、題字は黄(進捗・目標)か桃(挑戦)。"""
-
-    scene = ADVANCEMENT
-    background = 33
-    titles = {"advancement": _YELLOW, "challenge": _PINK}  # noqa: RUF012
-    auto_read = False  # よく見える目をつないだら True にして、進捗の名前を読ませる
-
-
-class RecipeToast(Toast):
-    """新レシピ解禁のトースト。地 (222,222,222)、題字は紫。
-
-    レシピはよく解禁されるので、状態ストアに数えるだけで頭には知らせない。
-    """
-
-    scene = RECIPE
-    background = 222
-    titles = {"recipe": _PURPLE}  # noqa: RUF012
-    notify = False
-
-
 def detectors() -> list[Detector]:
-    return [DeathScreen(), AdvancementToast(), RecipeToast()]
+    return [DeathScreen(), Toast()]
