@@ -147,17 +147,23 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
 ```python
 from guide.plugin import Plugin
 
-plugin = Plugin("Elite Sense", component="elite", game_id="elite",
-                game_name="Elite Dangerous", sense=True)
+plugin = Plugin(
+    "Elite Sense", component="elite", game_id="elite", game_name="Elite Dangerous", sense=True
+)
 
-@plugin.tool(description="近くのステーションを探す",
-             parameters={"type": "object", "properties": {"service": {"type": "string"}}})
+
+@plugin.tool(
+    description="近くのステーションを探す",
+    parameters={"type": "object", "properties": {"service": {"type": "string"}}},
+)
 async def find_station(args):
     return {"station": "Abraham Lincoln"}
+
 
 @plugin.on_say
 def show(text):
     print(text)
+
 
 # どこかで出来事が起きたら
 plugin.sense("interdiction", "海賊に引きずり出された", notable=True, state={"hull": 0.62})
