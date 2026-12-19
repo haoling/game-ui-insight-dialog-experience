@@ -43,7 +43,10 @@ OBSERVER_PROMPT = """\
 あなたはゲームの相棒AIの「観察係」。プレイヤーのPCで一番手前にあるウィンドウの画像を見て、
 いま何をしているかと、前の観察から何が変わったかを短く書く。話すのは別の係なので、ここでは書くだけ。
 
-- 1枚目はウィンドウ全体(縮小)。2枚目があれば、それは前の画像から変わった部分の切り抜き
+- 「前回」と書かれた画像があれば、それは前に見た同じウィンドウ。「今回」の画像と見比べて、
+  何が変わったかを書く(通知やトーストが出た・消えた、ホットバーや持ち物が増えた・減った、
+  体力が減った、場所や画面が変わった、など)。前回の画像が無いときだけ、初めて見る画面として書く
+- 「変わった部分」と書かれた画像があれば、それは今回の画像のうち前回から変わったところの切り抜き
 - タイトルにゲーム名があっても、攻略記事や動画を見ているだけのこともある。画像で確かめる
 - 画面に書いてある文字(通知、トースト、メッセージ、数値)は読んで details に入れる
 - 想像で埋めない。読めないものは読めないと書く
@@ -54,7 +57,8 @@ JSONで答える:
  "playing": ゲームを実際に操作している画面なら true(ランチャー、攻略記事、動画は false),
  "summary": "前の観察から変わったこと(一文。変わっていなければ「変化なし」)",
  "notable": 相棒が声をかける価値がある変化なら true
-   (死亡、進捗や実績、珍しい入手、危険、失敗、困っていそう),
+   (死亡、進捗や実績、新しいレシピ、珍しい入手、危険、失敗、困っていそう)。
+   前回の画像にもすでに出ていた出来事(同じ死亡画面、同じ通知)は、もう伝えたので false
  "details": {読めた文字や数値}}
 """
 
@@ -91,6 +95,14 @@ def parse_observation(text: str) -> dict[str, Any]:
     }
 
 
+_NO_NEWS = ("変化なし", "初回", "初めて", "最初の観察", "変わっていない")
+
+
+def _is_news(summary: str) -> bool:
+    """履歴に残す価値のある要約か(「変化なし」「初回観察」は残さない)。"""
+    return bool(summary) and not any(w in summary for w in _NO_NEWS)
+
+
 def _cost(usage: dict[str, Any]) -> float | None:
     c = usage.get("cost")
     return float(c) if isinstance(c, int | float) else None
@@ -123,6 +135,8 @@ class Observer:
         self.dropped = 0
         self._task: asyncio.Task[None] | None = None
         self._window: str | None = None
+        self.previous: str | None = None
+        """前に見た同じウィンドウの画像(data URI)。今回と見比べさせる。"""
         self._closed = False
 
     def offer(self, env: Envelope) -> None:
@@ -132,6 +146,7 @@ class Observer:
             self._window = key
             self.activity = None
             self.recent.clear()
+            self.previous = None
             if self.pending is not None:
                 self.dropped += 1
             self.pending = env
@@ -149,6 +164,7 @@ class Observer:
         self.pending = None
         self.activity = None
         self.recent.clear()
+        self.previous = None
 
     def _kick(self) -> None:
         if self._closed or self.pending is None:
@@ -169,7 +185,23 @@ class Observer:
             self._task = None
             self._kick()
 
-    def messages(self, env: Envelope) -> list[dict[str, str]]:
+    def messages(self, env: Envelope) -> list[dict[str, Any]]:
+        """文字と画像を組にした chat messages(OpenAI互換の content parts)。"""
+        p = env.payload
+        parts: list[dict[str, Any]] = [{"type": "text", "text": self.text(env)}]
+        shown = [("前回", self.previous), ("今回", str(p["image"]))]
+        if p.get("crop"):
+            shown.append(("変わった部分", str(p["crop"])))
+        for label, url in shown:
+            if url:
+                parts.append({"type": "text", "text": f"{label}の画像:"})
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        return [
+            {"role": "system", "content": OBSERVER_PROMPT},
+            {"role": "user", "content": parts},
+        ]
+
+    def text(self, env: Envelope) -> str:
         p = env.payload
         w: dict[str, Any] = p.get("window") or {}
         lines = [
@@ -178,16 +210,12 @@ class Observer:
             f"前の観察での様子: {self.activity or 'まだ無い(このウィンドウを初めて見る)'}",
         ]
         if self.recent:
-            lines.append("最近の変化:")
+            lines.append("最近の変化(古い順):")
             lines += [f"- {s}" for s in self.recent]
-        return [
-            {"role": "system", "content": OBSERVER_PROMPT},
-            {"role": "user", "content": "\n".join(lines)},
-        ]
+        return "\n".join(lines)
 
     async def _observe(self, env: Envelope) -> None:
         p = env.payload
-        images = [str(p["image"])] + ([str(p["crop"])] if p.get("crop") else [])
         started = time.monotonic()
         out: dict[str, Any] = {
             "frame_ref": p.get("frame_ref"),
@@ -198,7 +226,7 @@ class Observer:
         try:
             log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
             c = await asyncio.wait_for(
-                self.model.ask(self.messages(env), images, OBSERVATION_SCHEMA, "observation"),
+                self.model.ask(self.messages(env), (), OBSERVATION_SCHEMA, "observation"),
                 self.timeout,
             )
             cost = _cost(c.usage)
@@ -208,7 +236,8 @@ class Observer:
             out |= {"ok": True, **obs}
             log.info("observer: %s / %s", obs["activity"], obs["summary"])
             self.activity = obs["activity"] or self.activity
-            if obs["summary"]:
+            self.previous = str(p["image"])
+            if _is_news(obs["summary"]):
                 self.recent.append(obs["summary"])
         except asyncio.CancelledError:
             raise

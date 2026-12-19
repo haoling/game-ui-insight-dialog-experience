@@ -24,9 +24,14 @@ class FakeAsker:
         self.calls: list[dict] = []
 
     async def ask(self, messages, images=(), schema=None, schema_name="reply"):
-        self.calls.append(
-            {"messages": list(messages), "images": list(images), "schema": schema_name}
-        )
+        msgs = [dict(m) for m in messages]
+        imgs = list(images)
+        for m in msgs:  # 画像を content parts に入れて渡す係もある。読みやすく平らにする
+            if isinstance(m.get("content"), list):
+                parts = m["content"]
+                imgs += [p["image_url"]["url"] for p in parts if p.get("type") == "image_url"]
+                m["content"] = "\n".join(p["text"] for p in parts if p.get("type") == "text")
+        self.calls.append({"messages": msgs, "images": imgs, "schema": schema_name})
         if self.fail:
             raise RuntimeError("HTTP 500")
         text = self.answers.pop(0) if self.answers else json.dumps(observation())
@@ -182,6 +187,24 @@ async def test_observer_publishes_what_it_saw() -> None:
     await obs.wait_idle()
     user = model.calls[1]["messages"][-1]["content"]
     assert "Minecraftをプレイ中" in user and "死亡画面" in user
+    # 前回見た画像も一緒に渡して見比べさせる
+    assert model.calls[1]["images"] == [
+        "data:image/jpeg;base64,AAAA",  # 前回
+        "data:image/jpeg;base64,AAAA",  # 今回
+    ]
+    assert "前回の画像:" in user and "今回の画像:" in user
+
+
+async def test_no_news_is_not_kept_as_history() -> None:
+    async def publish(e):
+        pass
+
+    answers = [json.dumps(observation(summary=s)) for s in ("初回観察", "変化なし", "種を拾った")]
+    obs = Observer(FakeAsker(answers), Budget(), publish)
+    for i in range(3):
+        obs.offer(frame("change", n=i))
+        await obs.wait_idle()
+    assert list(obs.recent) == ["種を拾った"]
 
 
 async def test_observer_keeps_only_the_most_important_frame_while_waiting() -> None:
