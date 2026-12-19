@@ -36,6 +36,8 @@ OBSERVATION_SCHEMA: dict[str, Any] = {
         "summary": {"type": "string"},
         "notable": {"type": "boolean"},
         "details": {"type": "object"},
+        "answer": {"type": "string"},
+        "show_head_reason": {"type": "string"},
     },
     "required": ["activity", "game", "playing", "summary", "notable"],
     "additionalProperties": False,
@@ -61,6 +63,9 @@ OBSERVER_PROMPT = """\
 - 送られた理由が manual のときは、プレイヤーが「今の画面を見て」と頼んだ。変化が無くても、
   いま画面に何が出ているかを activity と details にしっかり書く。チャット欄の
   「[GUIDE] 観察係に見せます」はこの頼みの表示なので、出来事として扱わない
+- 「相棒からの質問」があれば、相棒(話す係)がこの画面で確かめたいこと。画像で分かる範囲で
+  answer に一、二文で答える。数を聞かれたら、画像の中の一つ一つを端から順に数えてから答える。
+  読めない・写っていないなら、そう答える。この画像だけを見て答え、前の観察の内容で埋めない
 - チャット欄の「[GUIDE] …」「[あなた → GUIDE] …」は、プレイヤーと相棒(このシステム)の会話。
   ゲームの出来事として扱わない
 
@@ -72,7 +77,17 @@ JSONで答える:
  "notable": 相棒が声をかける価値がある変化なら true
    (死亡、進捗や実績、新しいレシピ、珍しい入手、危険、失敗、困っていそう)。
    前回の画像にもすでに出ていた出来事(同じ死亡画面、同じ通知)は、もう伝えたので false
- "details": {読めた文字や数値}}
+ "details": {読めた文字や数値},
+ "answer": "相棒からの質問への答え(質問が無ければ省く)",
+ "show_head_reason": ふだんは空文字 ""。}
+
+show_head_reason について: 相棒は画像を見ずにあなたの文だけを読む。
+画像を相棒にも見せるのは高くつくので、ほとんどの観察では空文字にする。次の両方に当てはまるときだけ、見せる理由を一文で書く。
+- notable が true(相棒が声をかける変化)である
+- その変化の中身が、文では伝えきれない
+  (新しく出た地図や図、細かい表や一覧、組み上がった装置の配置など)
+メニュー、チャット欄、ロード画面、景色が変わっただけ、視点が動いただけ、ふつうのプレイ画面は、必ず空文字。
+迷ったら空文字。
 """
 
 _RANK = {"manual": 4, "new_window": 3, "change": 2, "keyframe": 1}
@@ -106,6 +121,10 @@ def parse_observation(text: str) -> dict[str, Any]:
         "summary": str(d.get("summary") or ""),
         "notable": bool(d.get("notable", False)),
         "details": dict(details) if isinstance(details, dict) else {},  # pyright: ignore[reportUnknownArgumentType]
+        "answer": str(d.get("answer") or ""),
+        # 理由を書かせる。「見せる?」と真偽だけ聞くと、ほとんど true と答えるモデルがあった
+        "show_head": bool(d.get("notable")) and bool(str(d.get("show_head_reason") or "").strip()),
+        "show_head_reason": str(d.get("show_head_reason") or ""),
     }
 
 
@@ -174,6 +193,8 @@ class Observer:
         """待っているフレームの id → どのゲームの記憶で見るか。"""
         self._hints: dict[str, dict[str, Any]] = {}
         """待っているフレームの id → Modやログが読んだ値(観察係に添える)。"""
+        self._questions: dict[str, str] = {}
+        """待っているフレームの id → 頭の read_screen の質問。"""
         self._closed = False
 
     def memory(self, app: str) -> AppMemory:
@@ -195,20 +216,28 @@ class Observer:
         return self.memory(self._app).previous
 
     def offer(
-        self, env: Envelope, game: str | None = None, hints: dict[str, Any] | None = None
+        self,
+        env: Envelope,
+        game: str | None = None,
+        hints: dict[str, Any] | None = None,
+        question: str | None = None,
     ) -> None:
         """フレームを渡す。game はどのゲームの記憶で見比べるか(無ければプロセス名)。
 
         hints は Mod やログが読んだ値と最近の出来事。渡せば観察係に添えて見せる。
+        question は頭が read_screen で頼んだ質問。観察係は answer に答える。
         """
         key = frame_window_key(env.payload)
         self._groups[env.id] = game or app_of(env.payload)
         if hints:
             self._hints[env.id] = hints
+        if question is not None:
+            self._questions[env.id] = question
         if len(self._groups) > 64:  # 見ずに捨てたフレームの分を掃除する
             keep = {e.id for e in (self.pending, env) if e is not None}
             self._groups = {k: v for k, v in self._groups.items() if k in keep}
             self._hints = {k: v for k, v in self._hints.items() if k in keep}
+            self._questions = {k: v for k, v in self._questions.items() if k in keep}
         if key != self._window:
             # 別のウィンドウに変わった。前のウィンドウの待ちは捨てる(ゲームの記憶は残す)
             self._window = key
@@ -260,7 +289,10 @@ class Observer:
         parts: list[dict[str, Any]] = [{"type": "text", "text": self.text(env)}]
         mem = self.memory(self._group(env))
         shown = [("前回", mem.previous), ("今回", str(p["image"]))]
-        if p.get("crop"):
+        if env.id in self._questions:
+            # 質問に答えるときは今回の1枚だけ。前回と見比べさせると、答えより変化探しに気を取られる
+            shown = [("今回", str(p["image"]))]
+        elif p.get("crop"):
             shown.append(("変わった部分", str(p["crop"])))
         for label, url in shown:
             if url:
@@ -293,6 +325,9 @@ class Observer:
                 lines += [
                     f"- ({e.get('ago_sec')}秒前) [{e.get('kind')}] {e.get('text')}" for e in events
                 ]
+        question = self._questions.get(env.id)
+        if question is not None:
+            lines.append(f"相棒からの質問: {question or '(質問なし。いまの画面を詳しく)'}")
         return "\n".join(lines)
 
     async def _observe(self, env: Envelope) -> None:
@@ -307,6 +342,9 @@ class Observer:
         }
         if env.id in self._hints:
             out["hints"] = self._hints[env.id]
+        if env.id in self._questions:
+            out["question"] = self._questions[env.id]
+            out["requested_by"] = env.correlation_id  # 頭の read_screen(tool.call)の id
         try:
             log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
             c = await asyncio.wait_for(
@@ -336,6 +374,7 @@ class Observer:
         out["dropped"] = self.dropped
         self._groups.pop(env.id, None)
         self._hints.pop(env.id, None)
+        self._questions.pop(env.id, None)
         await self._publish(
             env.child("screen.observed", OBSERVER_SOURCE, correlation_id=env.id, payload=out)
         )

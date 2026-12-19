@@ -19,6 +19,7 @@ from guide.hub.plugins import PluginInfo
 from guide.observe import Budget
 from guide.plugin import Plugin
 from guide.protocol import Envelope
+from guide.protocol.tools import READ_SCREEN_TOOL
 from guide.session import SessionManager
 from guide.statedb import StateDB
 from tests.test_observe import FakeAsker, observation
@@ -179,7 +180,7 @@ async def test_head_calls_a_plugin_tool_and_hears_the_result() -> None:
 
 
 async def test_unknown_tool_is_dropped() -> None:
-    head = FakeHead(replies=[tool_reply("read_screen", {})])
+    head = FakeHead(replies=[tool_reply("fly_to_the_moon", {})])
     hub, mgr, _ = make(head)
     notes: list[dict[str, Any]] = []
     hub.add_tap(notes.append)
@@ -187,7 +188,89 @@ async def test_unknown_tool_is_dropped() -> None:
         await hub.publish(talk(t, p))
     await mgr.wait_idle()
     assert len(head.calls) == 1
-    assert any("read_screen" in str(n.get("text")) for n in notes)
+    assert any("fly_to_the_moon" in str(n.get("text")) for n in notes)
+
+
+async def test_read_screen_without_an_eye_tells_the_head() -> None:
+    """目がいないのに頭が read_screen を呼んだら、捨てずに「つながっていない」と結果で返す。"""
+    head = FakeHead(replies=[tool_reply("read_screen", {"question": "体力は?"}), QUIET])
+    hub, mgr, _ = make(head, observer_model=FakeAsker([]))
+    for t, p in (("ptt.down", {}), ("ptt.up", {}), ("stt.final", {"text": "見て"})):
+        await hub.publish(talk(t, p))
+    await mgr.wait_idle()
+    assert len(head.calls) == 2
+    assert "画面の目がつながっていない" in head.calls[1][-1]["content"]
+
+
+async def test_plugin_eye_answers_read_screen_with_a_frame() -> None:
+    """目のプラグインが read_screen を名乗る → tool.call → その id を付けた manual の frame
+    → 観察係が頭の質問つきで見る → 答えが頭に結果として届く。"""
+    vlm = FakeAsker([json.dumps(observation(activity="Switchでゼルダ", answer="ハート3つ"))])
+    head = FakeHead(replies=[tool_reply("read_screen", {"question": "体力は?"}), SPEAK])
+    hub, mgr, _ = make(head, observer_model=vlm, budget=Budget(per_hour=1000.0))
+    to_eye: list[Envelope] = []
+
+    async def eye_in(e: Envelope) -> None:
+        to_eye.append(e)
+
+    hub.connect("switch-cam", eye_in)
+    await hub.publish(
+        Envelope.model_validate(
+            {
+                **hello("cam", eye={"label": "Switchの画面"}, tools=[READ_SCREEN_TOOL]),
+                "source": "switch-cam@pc",
+                "session_id": "main",
+            }
+        )
+    )
+    for t, p in (("ptt.down", {}), ("ptt.up", {}), ("stt.final", {"text": "体力どう?"})):
+        await hub.publish(talk(t, p))
+    await mgr.wait_idle()
+    assert "read_screen" in head.calls[0][0]["content"]  # 目が名乗ったのでツール一覧に載る
+    call = next(e for e in to_eye if e.type == "tool.call")
+    assert call.payload["arguments"] == {"question": "体力は?"}
+    await hub.publish(
+        Envelope(
+            type="screen.frame",
+            source="switch-cam@pc",
+            session_id="main",
+            correlation_id=call.id,
+            payload={"image": IMAGE, "reason": "manual"},
+        )
+    )
+    await mgr.wait_idle()
+    assert "相棒からの質問: 体力は?" in vlm.calls[0]["messages"][-1]["content"]
+    assert len(head.calls) == 2
+    last = head.calls[1][-1]["content"]
+    assert "ハート3つ" in last and "待っていた結果が届いた" in last
+    assert "requested" not in last  # 「見て」と頼まれた扱いで二重に呼ばない
+
+
+async def test_read_screen_times_out_when_the_eye_does_not_answer() -> None:
+    head = FakeHead(replies=[tool_reply("read_screen", {"question": "何が出てる?"}), QUIET])
+    hub, mgr, _ = make(head, observer_model=FakeAsker([]), read_timeout=0.05)
+
+    async def eye_in(e: Envelope) -> None:
+        pass
+
+    hub.connect("cam", eye_in)
+    await hub.publish(
+        Envelope.model_validate(
+            {
+                **hello("cam", eye={"label": "カメラ"}, tools=[READ_SCREEN_TOOL]),
+                "source": "cam@pc",
+                "session_id": "main",
+            }
+        )
+    )
+    for t, p in (("ptt.down", {}), ("ptt.up", {}), ("stt.final", {"text": "見て"})):
+        await hub.publish(talk(t, p))
+    await mgr.wait_idle()
+    assert len(head.calls) == 1
+    await asyncio.sleep(0.2)  # 待ち切り
+    await mgr.wait_idle()
+    assert len(head.calls) == 2
+    assert "時間内に画面を見られなかった" in head.calls[1][-1]["content"]
 
 
 async def test_reply_goes_to_the_last_mouth_and_to_say_plugins() -> None:

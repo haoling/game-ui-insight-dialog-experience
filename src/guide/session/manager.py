@@ -31,6 +31,7 @@ class SessionManager:
         budget: Budget | None = None,
         turn: TurnConfig | None = None,
         observer_hints: bool = True,
+        read_timeout: float | None = None,
     ) -> None:
         self.hub = hub
         self.head = head
@@ -44,6 +45,7 @@ class SessionManager:
         """観察係の予算はセッションをまたいで1つ。"""
         self.turn = turn
         self.observer_hints = observer_hints
+        self.read_timeout = read_timeout
         self.sessions: dict[str, Session] = {}
         hub.subscribe("", self._route)
 
@@ -64,6 +66,7 @@ class SessionManager:
                 budget=self.budget,
                 turn=self.turn,
                 observer_hints=self.observer_hints,
+                **({} if self.read_timeout is None else {"read_timeout": self.read_timeout}),
                 **kw,
             )
             self.sessions[session_id] = s

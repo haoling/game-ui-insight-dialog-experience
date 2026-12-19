@@ -97,11 +97,31 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
 {"type": "screen.frame", "payload": {"image": "data:image/jpeg;base64,...", "reason": "change"}}
 ```
 
-- `image` は JPEG の data URI。幅1280px程度に縮めてください
+- `image` は JPEG の data URI。幅1280px程度に縮めてください(頼まれた1枚 `manual` は、細かいところまで読めるよう幅1920pxくらいまでなら大きいままでかまいません)
 - `reason` は `change`(変わった)・`keyframe`(一定時間ごと)・`manual`(頼まれた)。変わったときと数十秒に1回くらい送れば十分です。観察係は予算(既定 1時間 $1)の中で間引きます
 - 目のプラグインは、つないだ時点で「見せてよい画面」とみなし、PC の画面のような撮影可否の判定はしません。見せたくない画面は送らないでください
 - 神経から `capture.request` が届いたら、変化が無くても `reason: "manual"` で1枚送ります(PC の画面の目がつながっていないときだけ届きます)
 - 観察係は一度に1つの画面を追います。PC の画面と目のプラグインを同時に動かすと、見る画面が行ったり来たりします
+
+### 頭に「画面を見て」と呼ばせる(read_screen)
+
+目は、名乗りの `tools` に `read_screen` を入れると、頭が自分で「いまの画面を確かめたい」ときに呼べるツールになります(PC の画面の目 `guide-eye-screen` もこれを名乗っています)。
+
+```json
+"tools": [{"name": "read_screen", "description": "いまの画面をその場で1枚撮り…",
+           "parameters": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}]
+```
+
+ほかのツールと違い、`tool.result` で答えるのではなく、届いた `tool.call` の `id` を `correlation_id` に入れた `screen.frame`(`reason: "manual"`)を返します。神経が観察係に頭の `question` を添えて見せ、答え(`answer`)を `tool.result` にして頭に渡します。頭はそのとき、撮った画像も自分で見ます。
+
+```json
+← {"type": "tool.call", "id": "01J...", "payload": {"name": "read_screen", "arguments": {"question": "体力は?"}}}
+→ {"type": "screen.frame", "correlation_id": "01J...", "payload": {"image": "data:image/jpeg;base64,...", "reason": "manual"}}
+```
+
+- 撮れないとき(見せない画面が手前にある、など)だけ、`ok: false` と `error` の `tool.result` を返します
+- 90秒たっても答えが無ければ、神経が「時間内に画面を見られなかった」と頭に返します
+- Python の `Plugin` は、`eye=` と `on_look` があれば `read_screen` を自動で名乗ります。`on_look` の中で `frame(..., reason="manual")` を呼べば、そのフレームが答えになります
 
 ## 口: 声に出す(tts.play → tts.done)
 

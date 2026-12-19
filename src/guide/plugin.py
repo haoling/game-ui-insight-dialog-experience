@@ -28,6 +28,8 @@ from typing import Any, cast
 
 from websockets.asyncio.client import ClientConnection, connect
 
+from guide.protocol.tools import READ_SCREEN, READ_SCREEN_TOOL
+
 log = logging.getLogger("guide.plugin")
 
 ToolHandler = Callable[[dict[str, Any]], Any]
@@ -75,6 +77,9 @@ class Plugin:
         self._tools: dict[str, _Tool] = {}
         self._on_say: Callable[[str], Any] | None = None
         self._on_look: Callable[[], Any] | None = None
+        self._look_for: str | None = None
+        """頭の read_screen で頼まれている。値はその tool.call の id。
+        次の manual の frame に付けて返す。"""
         self._on_speak: Callable[[int, str], Any] | None = None
         self._on_stop: Callable[[int | None], Any] | None = None
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_max)
@@ -130,7 +135,8 @@ class Plugin:
         )
 
     def on_look(self, fn: Callable[[], Any]) -> Callable[[], Any]:
-        """目が「今すぐ1枚」と頼まれたとき(capture.request)。reason="manual" で frame を送る。"""
+        """目が「今すぐ1枚」と頼まれたとき(capture.request か頭の read_screen)。
+        reason="manual" で frame を送る。目でこれを付けると、頭のツール read_screen も名乗る。"""
         self._on_look = fn
         return fn
 
@@ -144,16 +150,24 @@ class Plugin:
             provides["mouth"] = True
         if self.eye is not None:
             provides["eye"] = {"label": self.eye}
-        if self._tools:
-            provides["tools"] = [
-                {"name": t.name, "description": t.description, "parameters": t.parameters}
-                for t in self._tools.values()
-            ]
+        tools = [
+            {"name": t.name, "description": t.description, "parameters": t.parameters}
+            for t in self._tools.values()
+        ]
+        if self._reads_screen:
+            tools.append(READ_SCREEN_TOOL)
+        if tools:
+            provides["tools"] = tools
         payload: dict[str, Any] = {"name": self.name, "version": self.version}
         if self.game_id:
             payload["game"] = {"id": self.game_id, "name": self.game_name or self.game_id}
         payload["provides"] = provides
         return {"type": "plugin.hello", "payload": payload}
+
+    @property
+    def _reads_screen(self) -> bool:
+        """目として read_screen を引き受けるか(自分で同じ名前のツールを作っていなければ)。"""
+        return self.eye is not None and self._on_look is not None and READ_SCREEN not in self._tools
 
     # ---- 送る ------------------------------------------------------------
 
@@ -190,7 +204,11 @@ class Plugin:
 
         reason は change(変わった)/ keyframe(一定時間ごと)/ manual(頼まれた)。
         """
-        self._put({"type": "screen.frame", "payload": {"image": image, "reason": reason}})
+        payload = {"image": image, "reason": reason}
+        msg: dict[str, Any] = {"type": "screen.frame", "payload": payload}
+        if reason == "manual" and self._look_for is not None:
+            msg["correlation_id"], self._look_for = self._look_for, None  # read_screen への答え
+        self._put(msg)
 
     def _put(self, msg: dict[str, Any]) -> None:
         msg.setdefault("session_id", self.session)
@@ -242,7 +260,14 @@ class Plugin:
                 continue
             match e.get("type"):
                 case "tool.call":
-                    asyncio.create_task(self._call_tool(e))  # noqa: RUF006
+                    p = cast(dict[str, Any], e.get("payload") or {})
+                    if p.get("name") == READ_SCREEN and self._reads_screen:
+                        # 答えは tool.result でなく、この id を付けた manual の frame
+                        self._look_for = str(e.get("id") or "") or None
+                        assert self._on_look is not None
+                        await _maybe_await(self._on_look())
+                    else:
+                        asyncio.create_task(self._call_tool(e))  # noqa: RUF006
                 case "tts.play":
                     p = cast(dict[str, Any], e.get("payload") or {})
                     text = str(p.get("text", ""))
