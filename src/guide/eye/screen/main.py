@@ -6,7 +6,8 @@
 2. 神経から「撮ってよい」(capture.permit)が返ってきたウィンドウだけを撮る。
    返事が来るまで・撮らないと言われたウィンドウ・裏に回ったウィンドウは撮らない。モニター全体は撮らない
 3. 撮った画像を前に送ったものと比べ、ウィンドウが変わった直後・大きく変わったとき・一定時間ごとに
-   screen.frame(縮小したウィンドウ全体と、変わった部分の切り抜き)を送る。
+   screen.frame(縮小したウィンドウ全体と、変わった部分の切り抜き)を送る。神経から「今すぐ1枚」
+   (capture.request)が来たら、変化が無くても次の回に reason=manual で送る。
    何をしているか、何が起きたかは神経の観察係(VLM)が読む
 
 設定(引数か環境変数):
@@ -104,6 +105,8 @@ class ScreenEye:
         """None は返事待ち。"""
         self._sent_key = _UNSENT
         self._last_sent: float | None = None
+        self._requested: str | None = None
+        """神経から「今すぐ1枚」(capture.request)が来ている。値は頼みの封筒の id。"""
         self.frames_sent = 0
 
     # ---- 神経とのやりとり ------------------------------------------------
@@ -113,6 +116,10 @@ class ScreenEye:
         self._sent_key = _UNSENT
 
     def on_message(self, env: Envelope) -> None:
+        if env.type == "capture.request":
+            self._requested = env.id
+            log.info("capture requested")
+            return
         if env.type != "capture.permit":
             return
         p = env.payload
@@ -144,6 +151,9 @@ class ScreenEye:
             if self.local_policy is not None and win is not None:
                 self.allowed = self.local_policy(win)
         if win is None or not self.allowed or not win.visible:
+            if self._requested is not None:
+                log.info("capture request dropped: the window is not allowed or not visible")
+                self._requested = None
             return out
         try:
             image = self._grab(win.area)
@@ -154,7 +164,10 @@ class ScreenEye:
             return out
         t = self.clock()
         change = self.diff.against(image)
-        if self._last_sent is None:
+        request, self._requested = self._requested, None
+        if request is not None:
+            reason = "manual"  # 頼まれた。変化が無くても送る
+        elif self._last_sent is None:
             reason = "new_window"
         elif t - self._last_sent >= self.min_interval and change.changed:
             reason = "change"
@@ -165,7 +178,10 @@ class ScreenEye:
         self.diff.accept(image)
         self._last_sent = t
         frame = self.ring.add(self.now(), image)
-        out.append(self._frame(win, frame, reason, change.score, change.roi))
+        env = self._frame(win, frame, reason, change.score, change.roi)
+        if request is not None:
+            env = env.model_copy(update={"correlation_id": request})
+        out.append(env)
         return out
 
     def _envelope(

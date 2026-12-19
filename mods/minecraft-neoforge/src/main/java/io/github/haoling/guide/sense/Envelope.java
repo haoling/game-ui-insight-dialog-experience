@@ -25,17 +25,27 @@ public final class Envelope {
     }
 
     public static JsonObject gameLog(Instant ts, String source, String sessionId, JsonObject payload) {
+        return event("game.log", ts, source, sessionId, newTraceId(), payload);
+    }
+
+    /** 任意の type の封筒。同じ trace_id を渡すと、ひと続きの出来事として神経の trace にまとまる。 */
+    public static JsonObject event(String type, Instant ts, String source, String sessionId, String traceId,
+                                   JsonObject payload) {
         JsonObject env = new JsonObject();
         env.addProperty("id", ulid(ts.toEpochMilli(), randomBytes(10)));
-        env.addProperty("type", "game.log");
+        env.addProperty("type", type);
         env.addProperty("ts", TS.format(ts));
         env.addProperty("source", source);
         env.addProperty("session_id", sessionId);
         env.addProperty("game", "minecraft");
-        env.addProperty("trace_id", nonZeroHex(16));
+        env.addProperty("trace_id", traceId);
         env.addProperty("span_id", nonZeroHex(8));
         env.add("payload", payload);
         return env;
+    }
+
+    public static String newTraceId() {
+        return nonZeroHex(16);
     }
 
     /** ULID(時刻48bit + 乱数80bit、Crockford base32)。 */

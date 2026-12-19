@@ -227,3 +227,28 @@ def test_win32_foreground_reports_some_window() -> None:
 
     w = Win32Foreground().foreground()
     assert w is None or isinstance(w.title, str)
+
+
+def test_capture_request_sends_a_frame_even_without_change() -> None:
+    eye, _, t = make_eye([GAME], min_interval=2.0, keyframe_sec=30.0)
+    eye.tick()
+    eye.on_message(permit(GAME.key))
+    eye.tick()  # new_window
+    t[0] = 0.5
+    assert eye.tick() == []  # 変化なし
+    req = Envelope(type="capture.request", source="nerve@hub", session_id="main")
+    eye.on_message(req)
+    out = eye.tick()
+    assert out[0].payload["reason"] == "manual"
+    assert out[0].correlation_id == req.id
+    assert eye.tick() == []  # 1回きり
+
+
+def test_capture_request_for_a_denied_window_is_dropped() -> None:
+    eye, grab, _ = make_eye([CHAT])
+    eye.tick()
+    eye.on_message(permit(CHAT.key, allow=False))
+    eye.on_message(Envelope(type="capture.request", source="nerve@hub", session_id="main"))
+    assert eye.tick() == []
+    assert grab.areas == []  # 撮ってよいと言われていないウィンドウは、頼まれても撮らない
+    assert eye.tick() == []

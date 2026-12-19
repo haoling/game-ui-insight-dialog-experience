@@ -5,6 +5,7 @@
 ハブへ送る封筒も同じ形なので、そのままハブに流して状態ストアまで確かめる。
 """
 
+import asyncio
 from datetime import timedelta
 from pathlib import Path
 
@@ -129,3 +130,40 @@ def test_leaving_the_world_clears_the_screen() -> None:
     store.apply(rules.reduce(store, {"kind": "world.stop", "data": {}}).update)
     assert store.facts["screen"] is None
     assert store.facts["in_world"] is False
+
+
+async def test_talking_from_the_game_chat_gets_a_reply_in_the_game() -> None:
+    """チャット欄の /guide を3つの封筒で送り、返事の tts.play がModにも届く。"""
+    hub = Hub()
+    head = FakeHead()
+    mgr = SessionManager(hub, head, db=StateDB(":memory:"), clock=lambda: 100.0)
+    to_mod: list[Envelope] = []
+
+    async def mod(e: Envelope) -> None:
+        to_mod.append(e)
+
+    hub.connect("mod", mod)
+    down = Envelope(
+        type="ptt.down",
+        source="mod@gamepc",
+        session_id="main",
+        game="minecraft",
+        payload={"origin": "minecraft"},
+    )
+    for env in (
+        down,
+        down.child("ptt.up", "mod@gamepc", payload={"origin": "minecraft"}),
+        down.child("stt.final", "mod@gamepc", payload={"text": "鉄はどこ?", "lang": "ja"}),
+    ):
+        await hub.publish(env)
+        await mgr.wait_idle()
+    for _ in range(50):
+        if to_mod:
+            break
+        await asyncio.sleep(0.01)
+        await mgr.wait_idle()
+    assert len(head.calls) == 1
+    assert "鉄はどこ?" in head.calls[0][-1]["content"]
+    plays = [e for e in to_mod if e.type == "tts.play"]
+    assert len(plays) == 1 and plays[0].payload["text"]
+    await mgr.aclose()

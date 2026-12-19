@@ -364,3 +364,29 @@ async def test_window_that_is_not_a_game_is_not_asked_again(tmp_path) -> None:
     d = CapturePolicy(db=db, model=FakeAsker()).decide(w)
     assert d.allow is True and d.game is None and d.by == "memory"
     assert db.capture_games() == []
+
+
+async def test_manual_frame_skips_the_budget_wait_and_goes_first() -> None:
+    got: list[Envelope] = []
+
+    async def publish(e):
+        got.append(e)
+
+    budget = Budget(per_hour=0.001)
+    budget.spend(1.0)  # 使い切った。ふつうは長く待たされる
+    assert budget.wait() > 60
+    obs = Observer(FakeAsker(), budget, publish)
+    obs.offer(frame("manual", n=7))
+    await asyncio.wait_for(obs.wait_idle(), 2)
+    assert got[0].payload["reason"] == "manual"
+
+
+async def test_manual_frame_is_not_observed_when_the_budget_is_zero() -> None:
+    async def publish(e):
+        raise AssertionError("must not observe")
+
+    obs = Observer(FakeAsker(), Budget(per_hour=0), publish)
+    obs.offer(frame("manual"))
+    await asyncio.sleep(0.05)
+    assert obs.busy
+    await obs.aclose()

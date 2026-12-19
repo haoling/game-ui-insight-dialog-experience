@@ -23,6 +23,7 @@ EventType = Literal[
     "stt.final",
     "window.focus",
     "capture.permit",
+    "capture.request",
     "screen.frame",
     "screen.observed",
     "screen.changed",
