@@ -52,6 +52,26 @@ OpenRouterで試す例:
 GUIDE_DEBUG=1 GUIDE_HEAD=openai GUIDE_HEAD_API_KEY=sk-or-... GUIDE_HEAD_MODEL=google/gemini-2.5-flash uv run guide-nerve
 ```
 
+## Windows でまとめて起動する(ランチャー)
+
+神経・画面の目・Minecraft のログの目・プラグインを、窓1つでまとめて起動できます。Windows ではリポジトリの `guide.cmd` をダブルクリックするだけです(先に [uv](https://docs.astral.sh/uv/) を入れておきます。ほかのOSでは `uv run --extra screen guide-launch`)。
+
+- 何を起動するかは `guide-launch.toml` に書きます。`guide-launch.example.toml` をコピーして、要らないものは `enabled = false` にします。ファイルが無いときは、神経と画面の目(Windowsのとき)と、`.env` に `GUIDE_MINECRAFT_LOG` があれば Minecraft のログの目を起動します
+- APIキーや合言葉は今までどおり `.env` に書きます。ランチャーが読んで、起動するもの全部に渡します
+- 神経が応答してから目やプラグインを起動し、ダッシュボードをブラウザで開きます(`open_dashboard`)。神経を別のPCで動かすなら、神経の行を `enabled = false` にして `.env` に `GUIDE_HUB_URL` を書きます
+- それぞれの出力は名前を付けて1つの窓に出ます。`log_dir` を書けば `<名前>.log` にも残ります
+- 落ちたものは、間隔を伸ばしながら(最長60秒)起動し直します
+- Ctrl+C か窓を閉じると全部止まります。神経は最後に止め、状態ストアを閉じてから終わります
+- `guide-launch --list` で、起動するものとコマンドを表示するだけで終わります
+
+プラグインは `command` で起動します。先頭の `python` はランチャーと同じ Python(uv の環境)になり、`{hub}` は神経のアドレスに置き換わります。Python 以外のプラグインも実行ファイルのパスを書けば起動できます。
+
+```toml
+[[process]]
+name = "dice"
+command = ["python", "examples/plugins/dice.py", "--hub", "{hub}"]
+```
+
 ## 目・口・神経を別のPCで動かす
 
 神経・目(ログの目、画面の目、Mod)・ダッシュボードは、すべてネットワーク越しにつながります。ゲームPCで動かすのは目とModだけにして、神経は別のPC(自宅サーバ、別のWindows、Docker、k8s)に置けます。チャットの画面(ダッシュボード)は、どのPCのブラウザからでも神経のアドレスを開けば使えます。
@@ -235,6 +255,7 @@ uv run pyright         # 型チェック
 | `src/guide/truth.py` | Modが書いた正解の記録を読み、フレームの時刻で状態・画面・出来事を引く |
 | `mods/minecraft-neoforge` | Minecraft のクライアント専用Mod(Java、Gradle) |
 | `src/guide/replay.py` | 記録したJSONLを偽物の頭で流し直す(録画と再生) |
+| `src/guide/launch.py` | 神経・目・プラグインをまとめて起動するランチャー(`guide-launch`、Windows では `guide.cmd`) |
 | `src/guide/cachecheck.py` | 記録したJSONLから、頭のプロンプトキャッシュの効き具合を出す(`uv run python -m guide.cachecheck 記録.jsonl`) |
 
 ### テストの方針

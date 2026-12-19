@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import random
 from typing import Any
@@ -62,7 +63,8 @@ def main() -> None:
     ap.add_argument("--hub", default="ws://127.0.0.1:8765")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(build(args.hub).run())
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(build(args.hub).run())
 
 
 if __name__ == "__main__":
