@@ -330,10 +330,15 @@ class Session:
             w["title"],
             permit.get("reason"),
         )
-        await self.hub.send_to(
-            str(permit.get("eye") or "eye-screen"),
-            cause.child("capture.permit", NERVE_SOURCE, correlation_id=cause.id, payload=permit),
-        )
+        eye = str(permit.get("eye") or "eye-screen")
+        if cause.type == "capture.permit":
+            # システムモデルの答え。publish したときに記録済みなので、そのまま目へ転送する
+            await self.hub.send_to(eye, cause, record=False)
+        else:
+            out = cause.child(
+                "capture.permit", NERVE_SOURCE, correlation_id=cause.id, payload=permit
+            )
+            await self.hub.send_to(eye, out)
         self._emit_turn(self.state.phase, cause, [])
 
     def _frame(self, env: Envelope) -> None:

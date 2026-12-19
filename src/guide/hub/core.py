@@ -54,12 +54,16 @@ class Hub:
     def components(self) -> frozenset[str]:
         return frozenset(self._clients)
 
-    async def send_to(self, component: str, env: Envelope) -> bool:
-        """神経から特定のコンポーネント(eye、mouth など)へ送る。送れたら True。"""
+    async def send_to(self, component: str, env: Envelope, *, record: bool = True) -> bool:
+        """神経から特定のコンポーネント(eye、mouth など)へ送る。送れたら True。
+
+        すでに publish して記録した封筒をそのまま転送するときは record=False(二重に残さない)。
+        """
         sender = self._clients.get(component)
         if sender is None:
             return False
-        self._record(env)
+        if record:
+            self._record(env)
         self._emit({"kind": "envelope", "dir": "out", "to": component, "envelope": _dump(env)})
         await sender(env)
         return True

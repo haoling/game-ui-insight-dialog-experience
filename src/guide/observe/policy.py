@@ -90,6 +90,17 @@ PRIVATE_TITLE_WORDS = (
     "claude",
 )
 
+SELF_TITLES = ("guide nerve dashboard",)
+"""神経のダッシュボード。撮っても目の様子が映るだけなので撮らない。"""
+
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def redact(title: str) -> str:
+    """タイトルのメールアドレスを伏せる。システムモデル(クラウド)に送る前と、判定を覚える前に使う。"""
+    return _EMAIL_RE.sub("<メール>", title)
+
+
 POLICY_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -140,7 +151,7 @@ def window_key(window: Mapping[str, Any]) -> str:
     タイトルの時計やFPSの数字が変わるたびに聞き直さないよう、数字は同じものとみなす。
     """
     process = str(window.get("process") or "").lower()
-    title = re.sub(r"\d+", "#", str(window.get("title") or "")).strip()
+    title = re.sub(r"\d+", "#", redact(str(window.get("title") or ""))).strip()
     return f"{process}|{title}"
 
 
@@ -197,6 +208,9 @@ class CapturePolicy:
             return Decision(False, f"撮らない一覧にある({hit})", "user")
         if hit := _hit(self.allow, process, title):
             return Decision(True, f"撮る一覧にある({hit})", "user")
+        for w in SELF_TITLES:
+            if w in title:
+                return Decision(False, "神経のダッシュボード", "rule")
         if process in PRIVATE_PROCESSES:
             return Decision(False, f"私的なアプリ({process})", "rule")
         for w in PRIVATE_TITLE_WORDS:
@@ -223,7 +237,8 @@ class CapturePolicy:
         if self.model is None:
             return self._default()
         text = json.dumps(
-            {"title": window.get("title"), "process": window.get("process")}, ensure_ascii=False
+            {"title": redact(str(window.get("title") or "")), "process": window.get("process")},
+            ensure_ascii=False,
         )
         try:
             c = await self.model.ask(

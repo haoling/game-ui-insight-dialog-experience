@@ -246,3 +246,20 @@ def test_observe_from_env() -> None:
     assert policy.model is None
     _, none, b = observe_from_env({})
     assert none is None and b.per_hour == 1.0
+
+
+def test_own_dashboard_is_not_captured() -> None:
+    d = CapturePolicy(unknown_allows=True).decide(
+        {"title": "GUIDE nerve dashboard - Google Chrome", "process": "chrome.exe"}
+    )
+    assert d.allow is False
+
+
+async def test_email_in_title_is_hidden_from_the_model_and_memory(tmp_path) -> None:
+    db = StateDB(tmp_path / "g.db")
+    model = FakeAsker([json.dumps({"allow": False, "reason": "x"})])
+    w = {"title": "Notes - someone@example.com - App", "process": "notes.exe"}
+    await CapturePolicy(db=db, model=model).ask(w)
+    sent = model.calls[0]["messages"][-1]["content"]
+    assert "someone@example.com" not in sent and "<メール>" in sent
+    assert "example.com" not in window_key(w)
