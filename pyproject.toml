@@ -20,16 +20,22 @@ screen = [
     "numpy>=2.0",
     "pillow>=10.4",
 ]
+hand = [
+    # 本人のChromeを操作する手。拡張経由の接続(extension://)は 1.66 から。
+    # ブラウザ全体に触れる部品なので、版は固定して上げるときに中身を確かめる
+    "playwright==1.66.0",
+]
 
 [project.scripts]
 guide-nerve = "guide.__main__:main"
 guide-eye-minecraft = "guide.eye.minecraft:main"
 guide-eye-screen = "guide.eye.screen.main:main"
+guide-hand = "guide.hand.__main__:main"
 guide-observe = "guide.observe.__main__:main"
 
 [dependency-groups]
 dev = [
-    "guide[screen]",
+    "guide[screen,hand]",
     "hypothesis>=6.100",
     "pyright>=1.1.390",
     "pytest>=8.3",

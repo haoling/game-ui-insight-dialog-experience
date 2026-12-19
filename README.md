@@ -149,6 +149,26 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 | `GUIDE_OBSERVER_HINTS` | `1` | 観察係にModやログの値を見せるか(`0` で見せない。観察係だけの精度を測るとき) |
 | `GUIDE_GATHER_SEC` | `3` | ゲームのイベントが来てから何秒待ち、同じ頃のイベントとまとめて頭を呼ぶか(`0` ですぐ呼ぶ) |
 
+## 手の試作(本人のChromeのゲームを撮る・押す)
+
+ブラウザやゲームを操作する「手」の、AIを入れる前の試作です。いつもの Chrome に [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)(Microsoft)を入れておくと、`guide-hand` がその拡張を通してつなぎ、渡したタブのゲーム画面(いちばん大きい `canvas`)を見つけます。DMM のブラウザゲームのように、ゲームが別ドメインの iframe の中にあっても届きます。まだ神経にはつながりません。
+
+```sh
+uv sync --extra hand
+uv run guide-hand probe                       # ゲーム画面の場所・大きさ・描画エンジン
+uv run guide-hand shot --out game.jpg         # ゲーム画面だけを撮る
+uv run guide-hand click 0.5 0.5 --out a.jpg   # 真ん中を押して、1秒後の画面を保存
+uv run guide-hand watch --every 2 --count 15  # 描画が続いているか(タブを裏にして試す)
+uv run guide-hand record --out routine        # 本人が押すたびに、場所と前後の画面を残す
+```
+
+- 起動すると Chrome に接続画面が出るので、ゲームのタブを選んで許可します。拡張のトークン(拡張のアイコン → Manage clients)を `GUIDE_HAND_EXTENSION_TOKEN` に入れると許可を省けますが、そのときは新しい空のタブから始まるので `--open <URL>` と組み合わせます。トークンは `.env` に置き、リポジトリには入れないでください
+- 座標はゲーム画面の大きさに対する割合(0〜1)です。押すときは Chrome に直接入力を入れるので、本物のマウスカーソルは動きません
+- `--background` で、タブを手前に出さずにつなぎます(Chrome は裏のタブの描画を間引くことがあるので、`watch` で確かめます)
+- 表示や記録には URL の `?` 以降を出しません(DMM の iframe には認証の値が入っているため)
+- `record` は `routine/steps.jsonl`(1行1手: 押した場所と前後の画像のファイル名)と `meta.json` を書きます。Enter で終わります
+- 多くのオンラインゲームは規約で自動操作を禁じています。試すゲームの規約は自分で確かめてください
+
 ## ダッシュボード
 
 神経の `/dashboard` を開くと、イベントの流れと各コンポーネントの接続状態をその場で見られます。「会話」欄に文字を打つと、PTT押下 → PTT離す → 文字起こし確定 の3つのイベントとして神経に流れ、頭が返事をします。声なしで会話のループを回すための入口です(source は `keyboard@dashboard`)。「ターン状態」には、セッションごとの5つの状態(待機・録音・確定待ち・思考・発話)と直前の遷移、結果キューの数、呼び出し中の頭、状態ストアの中身が出ます。その下の「ゲームの出来事」には、届いた `game.log` が新しい順に並びます(★ は頭に渡したもの)。口(スマホ)がつながっていないときは、返事を文字だけで返したことにしてすぐ待機に戻ります。

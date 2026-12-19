@@ -1,0 +1,355 @@
+"""本人のChromeのゲーム画面(Canvas)を見つけて、撮って、押して、本人のクリックを記録する。
+
+つなぎ方は Playwright の拡張(Playwright Extension)経由の ``extension://chrome``。
+本人が接続画面で渡したタブしか触れない。DMM のブラウザゲームのように、ゲームが別ドメインの
+iframe の中にあっても、Playwright は iframe の中まで入れる(ページに入れた JavaScript では入れない)。
+
+座標はいつも Canvas の大きさに対する割合(0〜1)で持つ。ページの拡大率やウィンドウの大きさが
+変わっても、同じ割合なら同じ場所を指す。押すときは Chrome に直接入力を入れるので、本物の
+マウスカーソルは動かず、Chrome を手前に出す必要もない。
+
+URL の ?以降には認証の値が入っていることがある(DMM の iframe など)ので、表示・記録には
+``strip_url`` を通した origin+path だけを使う。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
+from urllib.parse import urlsplit
+
+from playwright.async_api import Browser, BrowserContext, Frame, Locator, Page, Playwright
+
+log = logging.getLogger("guide.hand")
+
+CLIENT_NAME = "GUIDE"
+TAB_GROUP_TITLE = "GUIDE"
+MIN_CANVAS_SIDE = 200
+"""これより小さい Canvas はゲーム画面とみなさない(広告やアイコン)。"""
+BINDING = "__guideHandClick"
+
+
+def strip_url(url: str) -> str:
+    """表示・記録用に、URL から ?以降と#以降を落とす(認証の値が入っていることがあるため)。"""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if not parts.scheme:
+        return url.split("?", 1)[0].split("#", 1)[0]
+    if parts.scheme in ("about", "data", "blob", "javascript"):
+        return f"{parts.scheme}:"
+    return f"{parts.scheme}://{parts.netloc}{parts.path}"
+
+
+@dataclass(frozen=True)
+class Box:
+    """ページの表示領域の中での位置と大きさ(CSSピクセル)。"""
+
+    x: float
+    y: float
+    width: float
+    height: float
+
+    @property
+    def area(self) -> float:
+        return self.width * self.height
+
+    def point(self, nx: float, ny: float) -> tuple[float, float]:
+        """割合(0〜1)を、この枠の中のページ座標にする。枠の外は断る。"""
+        if not (0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0):
+            raise ValueError(f"座標は0〜1の割合で指定する: ({nx}, {ny})")
+        return self.x + nx * self.width, self.y + ny * self.height
+
+    def normalize(self, px: float, py: float) -> tuple[float, float]:
+        """ページ座標を、この枠に対する割合にする(枠の外なら0〜1の外になる)。"""
+        return (px - self.x) / self.width, (py - self.y) / self.height
+
+
+def connect_headers(*, token: str | None, background: bool) -> dict[str, str]:
+    """``extension://`` で接続するときの設定(ヘッダーの形で渡すが、送られはしない)。"""
+    headers = {
+        "x-playwright-extension-client-name": CLIENT_NAME,
+        "x-playwright-extension-tab-group-title": TAB_GROUP_TITLE,
+        "x-playwright-extension-tab-group-color": "purple",
+    }
+    if background:
+        headers["x-playwright-extension-background"] = "true"
+    if token:
+        headers["x-playwright-extension-token"] = token
+    return headers
+
+
+def extension_url(channel: str = "chrome", profile: str | None = None) -> str:
+    return f"extension://{channel}/{profile}" if profile else f"extension://{channel}"
+
+
+async def connect(
+    pw: Playwright,
+    *,
+    channel: str = "chrome",
+    profile: str | None = None,
+    token: str | None = None,
+    background: bool = False,
+    timeout_ms: float = 120_000,
+) -> Browser:
+    """本人のChromeにつなぐ。トークンが無ければ、Chrome に接続画面が出て本人がタブを選ぶ。"""
+    return await pw.chromium.connect_over_cdp(
+        extension_url(channel, profile),
+        timeout=timeout_ms,
+        headers=connect_headers(token=token, background=background),
+    )
+
+
+def all_pages(browser: Browser) -> list[Page]:
+    pages: list[Page] = []
+    for context in browser.contexts:
+        pages.extend(context.pages)
+    return pages
+
+
+def pick_page(pages: list[Page], match: str = "") -> Page | None:
+    """URL(?より前)に match を含む最初のタブ。match が空なら最初のタブ。"""
+    for page in pages:
+        if match in strip_url(page.url):
+            return page
+    return None
+
+
+_ENGINE_JS = """() => {
+  const w = window, found = [];
+  const v = (x) => (x === undefined || x === null) ? '' : ' ' + String(x);
+  if (w.PIXI) found.push('PixiJS' + v(w.PIXI.VERSION));
+  if (w.cc && (w.cc.ENGINE_VERSION || w.cc.game)) found.push('Cocos' + v(w.cc.ENGINE_VERSION));
+  if (w.Phaser) found.push('Phaser' + v(w.Phaser.VERSION));
+  if (w.createUnityInstance || w.UnityLoader || w.unityInstance) found.push('Unity WebGL');
+  if (w.egret) found.push('Egret');
+  if (w.Laya) found.push('LayaAir');
+  if (w.createjs) found.push('CreateJS');
+  if (w.THREE) found.push('three.js' + v(w.THREE.REVISION));
+  if (w.spine) found.push('Spine');
+  if (w.Live2DCubismCore) found.push('Live2D Cubism');
+  if (w.BABYLON) found.push('Babylon.js');
+  if (w.pc && w.pc.version) found.push('PlayCanvas' + v(w.pc.version));
+  return found;
+}"""
+
+_CANVAS_JS = """() => [...document.querySelectorAll('canvas')].map((c) => ({
+  width: c.width, height: c.height, cssWidth: c.clientWidth, cssHeight: c.clientHeight,
+}))"""
+
+
+@dataclass(frozen=True)
+class GameCanvas:
+    """見つけたゲーム画面。frame の中の index 番目の canvas。"""
+
+    page: Page
+    frame: Frame
+    index: int
+    box: Box
+
+    @property
+    def locator(self) -> Locator:
+        return self.frame.locator("canvas").nth(self.index)
+
+    async def refresh(self) -> GameCanvas:
+        """位置が変わっていてもよいように、枠を測り直す。"""
+        box = await self.locator.bounding_box()
+        if box is None:
+            raise RuntimeError("ゲーム画面が見えなくなった")
+        return GameCanvas(self.page, self.frame, self.index, Box(**box))
+
+    async def shot(self, *, quality: int = 85) -> bytes:
+        """ゲーム画面だけを JPEG で撮る(ほかのタブやデスクトップは写らない)。"""
+        return await self.locator.screenshot(type="jpeg", quality=quality, animations="allow")
+
+    async def click(self, nx: float, ny: float) -> tuple[float, float]:
+        """割合で指定した場所を押す。押したページ座標を返す。"""
+        current = await self.refresh()
+        x, y = current.box.point(nx, ny)
+        await self.page.mouse.click(x, y)
+        return x, y
+
+    async def engines(self) -> list[str]:
+        return cast(list[str], await self.frame.evaluate(_ENGINE_JS))
+
+
+async def find_canvas(page: Page) -> GameCanvas | None:
+    """ページ(と中の iframe すべて)から、見えている中でいちばん大きい Canvas を探す。"""
+    best: GameCanvas | None = None
+    for frame in page.frames:
+        try:
+            count = await frame.locator("canvas").count()
+        except Exception as e:  # 読み込み直し中の iframe など
+            log.debug("frame %s: %s", strip_url(frame.url), e)
+            continue
+        for i in range(count):
+            try:
+                raw = await frame.locator("canvas").nth(i).bounding_box()
+            except Exception:
+                continue
+            if raw is None:
+                continue
+            box = Box(**raw)
+            if box.width < MIN_CANVAS_SIDE or box.height < MIN_CANVAS_SIDE:
+                continue
+            if best is None or box.area > best.box.area:
+                best = GameCanvas(page, frame, i, box)
+    return best
+
+
+async def probe(page: Page) -> dict[str, Any]:
+    """ゲーム画面がどこにあって何で描かれているかを調べる(認証の値は出さない)。"""
+    frames: list[dict[str, Any]] = []
+    for frame in page.frames:
+        entry: dict[str, Any] = {"url": strip_url(frame.url), "name": frame.name}
+        try:
+            entry["canvases"] = await frame.evaluate(_CANVAS_JS)
+        except Exception as e:
+            entry["error"] = str(e).splitlines()[0]
+        frames.append(entry)
+    result: dict[str, Any] = {
+        "page": strip_url(page.url),
+        "visibility": await page.evaluate("document.visibilityState"),
+        "frames": frames,
+        "game": None,
+    }
+    game = await find_canvas(page)
+    if game is not None:
+        result["game"] = {
+            "frame": strip_url(game.frame.url),
+            "index": game.index,
+            "box": asdict(game.box),
+            "engines": await game.engines(),
+        }
+    return result
+
+
+_LISTEN_JS = """([index, binding]) => {
+  if (window.__guideHandListening) return false;
+  window.__guideHandListening = true;
+  document.addEventListener('pointerdown', (e) => {
+    const c = document.querySelectorAll('canvas')[index];
+    if (!c) return;
+    const r = c.getBoundingClientRect();
+    const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    window[binding]({x, y, button: e.button, pointer: e.pointerType});
+  }, true);
+  return true;
+}"""
+
+
+class ClickRecorder:
+    """本人がゲーム画面を押すたびに、押した場所(割合)と前後の画面を残す。「見せて覚える」の素。
+
+    出力: ``out/steps.jsonl``(1行1手)と ``out/NNNN-before.jpg`` / ``NNNN-after.jpg``、
+    ``out/meta.json``(ゲーム画面の場所と描画エンジン)。
+    前の画面は before_interval 秒おきに撮っている最新の1枚、後の画面は after_delay 秒待って撮る。
+    """
+
+    def __init__(
+        self,
+        game: GameCanvas,
+        out: Path,
+        *,
+        before_interval: float = 0.5,
+        after_delay: float = 1.0,
+        on_step: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.game = game
+        self.out = out
+        self.before_interval = before_interval
+        self.after_delay = after_delay
+        self.on_step = on_step
+        self.steps = 0
+        self._last: bytes | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._lock = asyncio.Lock()
+
+    async def start(self) -> None:
+        self.out.mkdir(parents=True, exist_ok=True)
+        meta = {
+            "page": strip_url(self.game.page.url),
+            "frame": strip_url(self.game.frame.url),
+            "box": asdict(self.game.box),
+            "engines": await self.game.engines(),
+            "started": datetime.now(UTC).isoformat(),
+        }
+        (self.out / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
+        context: BrowserContext = self.game.page.context
+        await context.expose_binding(BINDING, self._on_click)  # pyright: ignore[reportUnknownMemberType]
+        await self._listen()
+        self.game.page.on("framenavigated", self._on_navigated)
+        self._last = await self.game.shot()
+
+    async def _listen(self) -> None:
+        await self.game.frame.evaluate(_LISTEN_JS, [self.game.index, BINDING])
+
+    def _on_navigated(self, frame: Frame) -> None:
+        if frame is self.game.frame:
+            self._spawn(self._listen_later())
+
+    async def _listen_later(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.game.frame.wait_for_load_state()
+            await self._listen()
+
+    def _on_click(self, _source: Any, data: dict[str, Any]) -> None:
+        before = self._last
+        self._spawn(self._record(data, before))
+
+    def _spawn(self, coro: Any) -> None:
+        task: asyncio.Task[None] = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _record(self, data: dict[str, Any], before: bytes | None) -> None:
+        async with self._lock:
+            self.steps += 1
+            n = self.steps
+        stem = f"{n:04d}"
+        step: dict[str, Any] = {
+            "step": n,
+            "t": datetime.now(UTC).isoformat(),
+            "x": round(float(data["x"]), 4),
+            "y": round(float(data["y"]), 4),
+            "button": data.get("button", 0),
+            "pointer": data.get("pointer", ""),
+            "before": None,
+            "after": None,
+        }
+        if before is not None:
+            (self.out / f"{stem}-before.jpg").write_bytes(before)
+            step["before"] = f"{stem}-before.jpg"
+        await asyncio.sleep(self.after_delay)
+        try:
+            after = await self.game.shot()
+            (self.out / f"{stem}-after.jpg").write_bytes(after)
+            step["after"] = f"{stem}-after.jpg"
+            self._last = after
+        except Exception as e:
+            log.warning("押した後の画面を撮れなかった: %s", e)
+        with (self.out / "steps.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(step, ensure_ascii=False) + "\n")
+        if self.on_step is not None:
+            self.on_step(step)
+
+    async def run(self, stop: asyncio.Event) -> None:
+        """stop が立つまで、前の画面を撮り続ける。"""
+        while not stop.is_set():
+            try:
+                self._last = await self.game.shot()
+            except Exception as e:
+                log.debug("撮れなかった: %s", e)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(stop.wait(), self.before_interval)
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
