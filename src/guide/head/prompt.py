@@ -91,7 +91,7 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
     lines.append(f"facts: {_dump(facts)}")
     lines.append(f"進捗: {_dump(store.progress)}")
     if isinstance(observed, dict) and observed:
-        lines += _observed_lines(cast(dict[str, Any], observed), facts.get("foreground_app"), now)
+        lines += _observed_lines(cast(dict[str, Any], observed), facts.get("foreground_game"), now)
     if store.events:
         lines.append("")
         lines.append("# 最近のゲームの出来事(古い順。かっこは何秒前か)")

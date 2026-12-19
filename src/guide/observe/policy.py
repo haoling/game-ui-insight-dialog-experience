@@ -106,8 +106,9 @@ POLICY_SCHEMA: dict[str, Any] = {
     "properties": {
         "allow": {"type": "boolean"},
         "reason": {"type": "string"},
+        "game": {"type": ["string", "null"]},
     },
-    "required": ["allow", "reason"],
+    "required": ["allow", "reason", "game"],
     "additionalProperties": False,
 }
 
@@ -120,7 +121,12 @@ POLICY_PROMPT = """\
 ターミナルやエディタ、個人的な写真や書類など、個人情報や秘密が写りうる画面。
 迷ったら撮らない。
 
-JSONで答える: {"allow": true か false, "reason": "短い理由"}
+あわせて、このウィンドウがどのゲームに関係するかを game に答える。ランチャー、アップデート画面、
+ゲーム本体、そのゲームの攻略サイトなど、同じゲームに関係するものは同じ名前にする。
+「これまでに出てきたゲーム」に同じゲームがあれば、その名前をそのまま使う。
+ゲームに関係しなければ null。
+
+JSONで答える: {"allow": true か false, "reason": "短い理由", "game": "ゲーム名" か null}
 """
 
 
@@ -143,6 +149,9 @@ class Decision:
     reason: str
     by: str
     """rule / user / memory / model / default"""
+    game: str | None = None
+    """どのゲームに関係するウィンドウか(システムモデルが名付ける)。観察係の記憶と、
+    状態ストアの「ゲームごとの様子」をこの名前で分ける。ランチャーと本体も同じ名前になる。"""
 
 
 def window_key(window: Mapping[str, Any]) -> str:
@@ -206,8 +215,26 @@ class CapturePolicy:
             return Decision(False, "ウィンドウが分からない", "rule")
         if hit := _hit(self.deny, process, title):
             return Decision(False, f"撮らない一覧にある({hit})", "user")
-        if hit := _hit(self.allow, process, title):
-            return Decision(True, f"撮る一覧にある({hit})", "user")
+        allowed = _hit(self.allow, process, title)
+        if not allowed and (d := self._private(process, title)):
+            return d
+        key = window_key(window)
+        remembered = self._remembered(key)
+        if allowed:
+            # 撮るかは自分で決めた一覧のとおり。どのゲームかだけはシステムモデルに名付けてもらう
+            user = Decision(True, f"撮る一覧にある({allowed})", "user")
+            if remembered is not None and remembered.game is not None:
+                return Decision(True, user.reason, "user", remembered.game)
+            if self.model is not None:
+                return Decision(None, "どのゲームかをシステムモデルに聞く", "model")
+            return user
+        if remembered is not None:
+            return remembered
+        if self.model is not None:
+            return Decision(None, "システムモデルに聞く", "model")
+        return self._default()
+
+    def _private(self, process: str, title: str) -> Decision | None:
         for w in SELF_TITLES:
             if w in title:
                 return Decision(False, "神経のダッシュボード", "rule")
@@ -216,16 +243,23 @@ class CapturePolicy:
         for w in PRIVATE_TITLE_WORDS:
             if w in title:
                 return Decision(False, f"タイトルに「{w}」", "rule")
-        key = window_key(window)
+        return None
+
+    def _remembered(self, key: str) -> Decision | None:
         if key in self._memory:
             return self._memory[key]
         if self.db is not None and (row := self.db.capture_decision(key)) is not None:
-            d = Decision(row[0], row[1], "memory")
+            d = Decision(row[0], row[1], "memory", row[3])
             self._memory[key] = d
             return d
-        if self.model is not None:
-            return Decision(None, "システムモデルに聞く", "model")
-        return self._default()
+        return None
+
+    def known_games(self) -> list[str]:
+        """これまでに名付けたゲーム。システムモデルに同じ名前を使わせるために見せる。"""
+        names = {d.game for d in self._memory.values() if d.game}
+        if self.db is not None:
+            names |= set(self.db.capture_games())
+        return sorted(names)
 
     def _default(self) -> Decision:
         if self.unknown_allows:
@@ -237,7 +271,11 @@ class CapturePolicy:
         if self.model is None:
             return self._default()
         text = json.dumps(
-            {"title": redact(str(window.get("title") or "")), "process": window.get("process")},
+            {
+                "title": redact(str(window.get("title") or "")),
+                "process": window.get("process"),
+                "これまでに出てきたゲーム": self.known_games(),
+            },
             ensure_ascii=False,
         )
         try:
@@ -255,9 +293,17 @@ class CapturePolicy:
             data = cast(dict[str, Any], raw)
             if not isinstance(data.get("allow"), bool):
                 raise ValueError(f"unexpected answer: {c.text[:200]}")
-            d = Decision(bool(data["allow"]), str(data.get("reason") or ""), "model")
+            game = str(data["game"]).strip() if data.get("game") else None
+            d = Decision(bool(data["allow"]), str(data.get("reason") or ""), "model", game or None)
+            process = str(window.get("process") or "").lower()
+            title = str(window.get("title") or "").lower()
+            if hit := _hit(self.allow, process, title):
+                d = Decision(True, f"撮る一覧にある({hit})", "user", d.game)  # 自分の一覧が勝つ
         except Exception as e:
             log.warning("capture policy model failed: %r", e)
+            process = str(window.get("process") or "").lower()
+            if hit := _hit(self.allow, process, str(window.get("title") or "").lower()):
+                return Decision(True, f"撮る一覧にある({hit})", "user")
             return self._default()
         self.remember(window, d)
         return d
@@ -266,4 +312,4 @@ class CapturePolicy:
         key = window_key(window)
         self._memory[key] = d
         if self.db is not None and d.allow is not None:
-            self.db.remember_capture(key, d.allow, d.reason, d.by)
+            self.db.remember_capture(key, d.allow, d.reason, d.by, d.game)

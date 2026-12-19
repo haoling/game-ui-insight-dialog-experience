@@ -43,7 +43,8 @@ CREATE TABLE IF NOT EXISTS capture_policy (
     allow INTEGER NOT NULL,
     reason TEXT NOT NULL,
     decided_by TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    game TEXT
 );
 """
 
@@ -62,6 +63,9 @@ class StateDB:
         if self.path != ":memory:":
             self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(capture_policy)")}
+        if "game" not in cols:  # 前の版で作ったファイル
+            self._conn.execute("ALTER TABLE capture_policy ADD COLUMN game TEXT")
         self._conn.commit()
 
     def load(self, session_id: str) -> StateStore | None:
@@ -121,19 +125,28 @@ class StateDB:
             for r in rows
         ]
 
-    def capture_decision(self, key: str) -> tuple[bool, str, str] | None:
-        """覚えている「撮ってよいか」。(allow, reason, decided_by)。無ければ None。"""
+    def capture_decision(self, key: str) -> tuple[bool, str, str, str | None] | None:
+        """覚えている「撮ってよいか」。(allow, reason, decided_by, game)。無ければ None。"""
         row = self._conn.execute(
-            "SELECT allow, reason, decided_by FROM capture_policy WHERE key = ?", (key,)
+            "SELECT allow, reason, decided_by, game FROM capture_policy WHERE key = ?", (key,)
         ).fetchone()
         if row is None:
             return None
-        return bool(row["allow"]), str(row["reason"]), str(row["decided_by"])
+        return bool(row["allow"]), str(row["reason"]), str(row["decided_by"]), row["game"]
 
-    def remember_capture(self, key: str, allow: bool, reason: str, decided_by: str) -> None:
+    def capture_games(self) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT DISTINCT game FROM capture_policy WHERE game IS NOT NULL"
+        ).fetchall()
+        return [str(r["game"]) for r in rows]
+
+    def remember_capture(
+        self, key: str, allow: bool, reason: str, decided_by: str, game: str | None = None
+    ) -> None:
         self._conn.execute(
-            "INSERT OR REPLACE INTO capture_policy VALUES (?, ?, ?, ?, ?)",
-            (key, int(allow), reason, decided_by, datetime.now(UTC).isoformat()),
+            "INSERT OR REPLACE INTO capture_policy"
+            " (key, allow, reason, decided_by, updated_at, game) VALUES (?, ?, ?, ?, ?, ?)",
+            (key, int(allow), reason, decided_by, datetime.now(UTC).isoformat(), game),
         )
         self._conn.commit()
 

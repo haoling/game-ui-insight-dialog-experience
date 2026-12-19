@@ -157,6 +157,8 @@ class Observer:
         self._task: asyncio.Task[None] | None = None
         self._window: str | None = None
         self._app = ""
+        self._groups: dict[str, str] = {}
+        """待っているフレームの id → どのゲームの記憶で見るか。"""
         self._closed = False
 
     def memory(self, app: str) -> AppMemory:
@@ -177,12 +179,17 @@ class Observer:
     def previous(self) -> str | None:
         return self.memory(self._app).previous
 
-    def offer(self, env: Envelope) -> None:
+    def offer(self, env: Envelope, game: str | None = None) -> None:
+        """フレームを渡す。game はどのゲームの記憶で見比べるか(無ければプロセス名)。"""
         key = frame_window_key(env.payload)
+        self._groups[env.id] = game or app_of(env.payload)
+        if len(self._groups) > 64:  # 見ずに捨てたフレームの分を掃除する
+            keep = {e.id for e in (self.pending, env) if e is not None}
+            self._groups = {k: v for k, v in self._groups.items() if k in keep}
         if key != self._window:
-            # 別のウィンドウに変わった。前のウィンドウの待ちは捨てる(アプリの記憶は残す)
+            # 別のウィンドウに変わった。前のウィンドウの待ちは捨てる(ゲームの記憶は残す)
             self._window = key
-            self._app = app_of(env.payload)
+            self._app = self._groups[env.id]
             if self.pending is not None:
                 self.dropped += 1
             self.pending = env
@@ -193,6 +200,9 @@ class Observer:
         else:
             self.dropped += 1
         self._kick()
+
+    def _group(self, env: Envelope) -> str:
+        return self._groups.get(env.id) or app_of(env.payload)
 
     def forget_window(self) -> None:
         """手前のウィンドウが変わった。待っているフレームは見ずに捨てる(アプリの記憶は残す)。"""
@@ -222,7 +232,7 @@ class Observer:
         """文字と画像を組にした chat messages(OpenAI互換の content parts)。"""
         p = env.payload
         parts: list[dict[str, Any]] = [{"type": "text", "text": self.text(env)}]
-        mem = self.memory(app_of(p))
+        mem = self.memory(self._group(env))
         shown = [("前回", mem.previous), ("今回", str(p["image"]))]
         if p.get("crop"):
             shown.append(("変わった部分", str(p["crop"])))
@@ -238,7 +248,7 @@ class Observer:
     def text(self, env: Envelope) -> str:
         p = env.payload
         w: dict[str, Any] = p.get("window") or {}
-        mem = self.memory(app_of(p))
+        mem = self.memory(self._group(env))
         lines = [
             f"ウィンドウ: {w.get('title', '')} ({w.get('process', '')})",
             f"送られた理由: {p.get('reason', '')}",
@@ -257,6 +267,7 @@ class Observer:
             "reason": p.get("reason"),
             "window": p.get("window"),
             "model": self.model.model,
+            "group": self._group(env),
         }
         try:
             log.info("observer: looking at %s (%s)", p.get("frame_ref"), p.get("reason"))
@@ -270,7 +281,7 @@ class Observer:
             obs = parse_observation(c.text)
             out |= {"ok": True, **obs}
             log.info("observer: %s / %s", obs["activity"], obs["summary"])
-            mem = self.memory(app_of(p))
+            mem = self.memory(self._group(env))
             mem.activity = obs["activity"] or mem.activity
             mem.previous = str(p["image"])
             if is_news(obs["summary"]):
@@ -285,6 +296,7 @@ class Observer:
         out["latency_ms"] = round((time.monotonic() - started) * 1000)
         out["budget"] = self.budget.snapshot()
         out["dropped"] = self.dropped
+        self._groups.pop(env.id, None)
         await self._publish(
             env.child("screen.observed", OBSERVER_SOURCE, correlation_id=env.id, payload=out)
         )

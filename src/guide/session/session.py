@@ -308,6 +308,7 @@ class Session:
             "reason": d.reason,
             "by": d.by,
             "policy_key": window_key(window),
+            "game": d.game,
         }
 
     async def _apply_permit(self, cause: Envelope, permit: dict[str, Any]) -> None:
@@ -315,11 +316,13 @@ class Session:
         if w is None or w["key"] != permit.get("key"):
             return  # 聞いているあいだに別のウィンドウに変わった
         w["allow"] = bool(permit.get("allow"))
+        # どのゲームの記憶で見るか。名前が無ければプロセス名で分ける
+        w["group"] = str(permit.get("game") or "") or w["process"].lower()
         # 手前のウィンドウだけ書き換える。ゲームの様子(activity など)は最後に見たものを残す
         # (ダッシュボードで文字を打つと手前が変わるが、ゲームで起きていたことは変わらない)
         facts: dict[str, Any] = {
             "foreground": f"{w['title']} ({w['process']})" if w["allow"] else "撮らない画面",
-            "foreground_app": w["process"].lower() if w["allow"] else None,
+            "foreground_game": w["group"] if w["allow"] else None,
         }
         changed = self.store.apply({"facts": facts})
         if changed:
@@ -349,7 +352,7 @@ class Session:
             log.warning("dropped a frame of a window that is not allowed: %s", key)
             return
         if self.observer is not None:
-            self.observer.offer(env)
+            self.observer.offer(env, w.get("group"))
 
     async def _observed(self, env: Envelope) -> bool:
         """観察係の答えを状態ストアに当てる。頭に声をかけさせるなら True。"""
@@ -372,8 +375,8 @@ class Session:
         db = self.db
         if db is not None and not db.add_event(env, "screen", notable, summary):
             return False  # 再送
-        app = app_of(p)
-        game = str(p.get("game") or "") or app
+        group = str(p.get("group") or "") or app_of(p)
+        game = group
         if notable or is_news(summary):
             self.store.note_event(
                 GameEventNote(
@@ -383,7 +386,7 @@ class Session:
         self._dirty = True
         # ゲーム(アプリ)ごとに最後に見た様子を覚える。2つ3つのゲームを行き来しても混ざらない
         observed = dict(cast(dict[str, Any], self.store.facts.get("observed") or {}))
-        observed[app] = {
+        observed[group] = {
             "game": p.get("game"),
             "activity": p.get("activity") or None,
             "playing": bool(p.get("playing")),

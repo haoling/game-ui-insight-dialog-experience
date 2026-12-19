@@ -304,3 +304,48 @@ async def test_observer_gives_up_on_a_call_that_never_ends() -> None:
     obs.offer(frame("new_window"))
     await obs.wait_idle()
     assert got[0].payload["ok"] is False and "Timeout" in got[0].payload["error"]
+
+
+async def test_model_names_the_game_and_reuses_known_names(tmp_path) -> None:
+    db = StateDB(tmp_path / "g.db")
+    model = FakeAsker(
+        [
+            json.dumps({"allow": True, "reason": "ランチャー", "game": "Arknights: Endfield"}),
+            json.dumps({"allow": True, "reason": "本体", "game": "Arknights: Endfield"}),
+        ]
+    )
+    p = CapturePolicy(db=db, model=model)
+    launcher = {"title": "Endfield Launcher", "process": "launcher.exe"}
+    client = {"title": "Arknights: Endfield", "process": "Endfield.exe"}
+    assert (await p.ask(launcher)).game == "Arknights: Endfield"
+    await p.ask(client)
+    # 2回目は、それまでに出てきたゲームの名前を見せて同じ名前を使わせる
+    assert "Arknights: Endfield" in model.calls[1]["messages"][-1]["content"]
+    again = CapturePolicy(db=db)
+    assert again.decide(launcher).game == "Arknights: Endfield"  # 再起動しても覚えている
+
+
+async def test_allow_list_still_asks_which_game() -> None:
+    model = FakeAsker([json.dumps({"allow": False, "reason": "?", "game": "Minecraft"})])
+    p = CapturePolicy(allow=["javaw.exe"], model=model)
+    w = {"title": "Minecraft* 1.21.1", "process": "javaw.exe"}
+    assert p.decide(w).allow is None  # 撮るのは決まっているが、どのゲームかを聞く
+    d = await p.ask(w)
+    assert d.allow is True and d.by == "user" and d.game == "Minecraft"  # 自分の一覧が勝つ
+    assert p.decide(w) == d
+
+
+def test_old_database_gets_the_game_column(tmp_path) -> None:
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE capture_policy (key TEXT PRIMARY KEY, allow INTEGER NOT NULL,"
+        " reason TEXT NOT NULL, decided_by TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    con.execute("INSERT INTO capture_policy VALUES ('a|b', 1, 'r', 'model', 't')")
+    con.commit()
+    con.close()
+    db = StateDB(path)
+    assert db.capture_decision("a|b") == (True, "r", "model", None)

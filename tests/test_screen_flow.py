@@ -182,3 +182,26 @@ async def test_two_games_are_remembered_separately() -> None:
     assert "工場" not in third["messages"][-1]["content"]
     text = situation_text(s.store, InvokeHead(1, "utterance", "x", ()))
     assert text.index("## Minecraft(いま手前)") < text.index("## Arknights: Endfield")
+
+
+async def test_launcher_and_game_share_one_memory() -> None:
+    from guide.eye.screen.capture import ForegroundWindow
+
+    launcher = ForegroundWindow(7, "Endfield Launcher", "launcher.exe", 0, 0, 320, 180)
+    client = ForegroundWindow(8, "Arknights: Endfield", "Endfield.exe", 0, 0, 320, 180)
+    system = FakeAsker([json.dumps({"allow": True, "reason": "ok", "game": "Endfield"})] * 2)
+    answers = [
+        observation(game="Endfield", activity="アップデート待ちで計画を立てている"),
+        observation(game="Endfield", activity="ゲームを始めた"),
+    ]
+    policy = CapturePolicy(model=system)
+    hub, mgr, head, vlm, eye, grab, t, to_eye, _, tick = await setup(answers=answers, policy=policy)
+    for w in (launcher, client):
+        eye.watcher = ScriptedWatcher([w])
+        await tick()
+        await tick()
+    # 本体を見るときも、ランチャーで見ていた様子を覚えている
+    assert "アップデート待ちで計画を立てている" in vlm.calls[1]["messages"][-1]["content"]
+    observed = mgr.sessions["main"].store.facts["observed"]
+    assert list(observed) == ["Endfield"]
+    assert observed["Endfield"]["activity"] == "ゲームを始めた"
