@@ -6,6 +6,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from urllib.parse import quote
 
 import pytest
 import uvicorn
@@ -21,7 +22,7 @@ from guide.hub.auth import COOKIE
 from guide.plugin import Plugin
 from guide.protocol import Envelope
 
-TOKEN = "s3cret word/+"
+TOKEN = "dummy token/+"  # テスト用の値。空白や記号も通ることを確かめる
 
 
 def client(token: str | None = TOKEN) -> TestClient:
@@ -84,7 +85,7 @@ def test_websocket_needs_the_token() -> None:
         pass
     with c.websocket_connect("/ws/eye", headers={"Authorization": f"Bearer {TOKEN}"}):
         pass
-    with c.websocket_connect("/ws/eye?token=s3cret%20word%2F%2B"):
+    with c.websocket_connect(f"/ws/eye?token={quote(TOKEN, safe='')}"):
         pass
 
 
