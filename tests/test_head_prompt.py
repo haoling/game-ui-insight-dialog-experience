@@ -66,3 +66,10 @@ def test_requested_look_must_be_answered() -> None:
     text = situation_text(store, InvokeHead(1, "event", None, (), events=(ev,)))
     assert "必ず答える" in text
     assert "speak を false にする" not in text
+
+
+def test_core_asks_for_a_question_and_to_keep_the_system_out_of_talk() -> None:
+    from guide.head.prompt import CORE_LAYER
+
+    assert "必ず question" in CORE_LAYER
+    assert "聞かれない限りしない" in CORE_LAYER and "聞かれたら答えてよい" in CORE_LAYER
