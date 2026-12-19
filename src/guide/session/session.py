@@ -18,7 +18,8 @@ from typing import Any, cast
 
 from guide.games import declared, rules_for, same_game
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
-from guide.head.output import SystemRepair
+from guide.head.client import Completion
+from guide.head.output import Parsed, SystemRepair
 from guide.hub.core import Hub
 from guide.hub.plugins import PluginInfo, ToolSpec, component_of
 from guide.observe import (
@@ -90,6 +91,10 @@ FRAMES_KEPT = 6
 """観察係の答えが来たときに頭へ回せるよう、最近のフレームの画像をいくつ覚えておくか。"""
 READ_TIMEOUT_SEC = 90.0
 """頭の read_screen に、この秒数たっても観察係の答えが無ければ失敗として返す。"""
+HEAD_TIMEOUT_SEC = 60.0
+"""頭の1回の呼び出し(壊れた出力の修復も含む)の上限。
+OpenRouter は待つあいだ空白を送り続けることがあり、HTTPの読み取りタイムアウトでは切れない。
+切れないと思考のまま戻らなくなるので、全体に上限をかける。"""
 HINT_EVENTS = 5
 HINT_EVENTS_WITHIN_SEC = 120.0
 """観察係に添える、Modやログの最近の出来事(何件、何秒前まで)。"""
@@ -207,6 +212,7 @@ class Session:
         turn: TurnConfig | None = None,
         observer_hints: bool = True,
         read_timeout: float = READ_TIMEOUT_SEC,
+        head_timeout: float = HEAD_TIMEOUT_SEC,
     ) -> None:
         self.session_id = session_id
         self.hub = hub
@@ -238,6 +244,7 @@ class Session:
         """観察係にModやログの値を見せるか。観察係だけの精度を測るときは切る。"""
         self._timers: set[asyncio.Task[None]] = set()
         self.read_timeout = read_timeout
+        self.head_timeout = head_timeout
         self._reads: dict[str, _Read] = {}
         self._frame_images: dict[str, str] = {}
         """最近のフレームの id → 画像。観察係が「頭に見せたほうがよい」と言ったら頭に回す。"""
@@ -942,8 +949,9 @@ class Session:
         started = time.monotonic()
         payload: dict[str, Any] = {"invocation_id": invocation_id}
         try:
-            completion = await self.head.complete(messages, images or ())
-            parsed = await parse_head_output(completion.text, self.system_repair)
+            completion, parsed = await asyncio.wait_for(
+                self._ask_head(messages, images or []), self.head_timeout
+            )
             payload |= {"model": completion.model, "usage": completion.usage}
             if parsed.output is not None:
                 payload |= {"ok": True, "repair_stage": parsed.stage}
@@ -958,6 +966,13 @@ class Session:
                 }
         except asyncio.CancelledError:
             raise
+        except TimeoutError:
+            log.warning("head call timed out after %.0fs", self.head_timeout)
+            payload |= {
+                "ok": False,
+                "speak": False,
+                "error": f"頭が {self.head_timeout:.0f} 秒たっても答えなかった",
+            }
         except Exception as e:
             log.warning("head call failed: %r", e)
             payload |= {"ok": False, "speak": False, "error": repr(e)}
@@ -969,6 +984,12 @@ class Session:
             payload=payload,
         )
         await self.hub.publish(reply)
+
+    async def _ask_head(
+        self, messages: list[dict[str, str]], images: list[str]
+    ) -> tuple[Completion, Parsed]:
+        completion = await self.head.complete(messages, images)
+        return completion, await parse_head_output(completion.text, self.system_repair)
 
     # ---- 観測 ------------------------------------------------------------
 

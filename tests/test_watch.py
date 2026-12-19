@@ -311,3 +311,34 @@ async def test_screen_watch_is_checked_by_the_observer() -> None:
     assert "ボスが出たら教えて" in prompt
     assert s.store.watches.items == []
     await mgr.aclose()
+
+
+async def test_a_head_that_never_answers_does_not_leave_the_turn_thinking() -> None:
+    """OpenRouter が空白を送り続けて HTTP のタイムアウトで切れないことがある。
+    全体に上限をかける。"""
+    import asyncio
+
+    from guide.head.client import Completion
+
+    class StuckHead:
+        name = "stuck"
+        model = "stuck"
+
+        async def complete(self, messages, images=()) -> Completion:
+            await asyncio.sleep(3600)
+            raise AssertionError
+
+    hub = Hub()
+    mgr = SessionManager(hub, StuckHead(), clock=lambda: 100.0, head_timeout=0.05)
+    seen: list[Envelope] = []
+
+    async def on_any(e: Envelope) -> None:
+        seen.append(e)
+
+    hub.subscribe("", on_any)
+    await say(hub, mgr, "y16になったら教えて")
+    reply = [e for e in seen if e.type == "head.reply"]
+    assert reply and reply[0].payload["ok"] is False
+    assert "答えなかった" in reply[0].payload["error"]
+    assert mgr.sessions["main"].state.phase is Phase.IDLE
+    await mgr.aclose()

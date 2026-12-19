@@ -32,6 +32,7 @@ class SessionManager:
         turn: TurnConfig | None = None,
         observer_hints: bool = True,
         read_timeout: float | None = None,
+        head_timeout: float | None = None,
     ) -> None:
         self.hub = hub
         self.head = head
@@ -46,6 +47,7 @@ class SessionManager:
         self.turn = turn
         self.observer_hints = observer_hints
         self.read_timeout = read_timeout
+        self.head_timeout = head_timeout
         self.sessions: dict[str, Session] = {}
         hub.subscribe("", self._route)
 
@@ -67,6 +69,7 @@ class SessionManager:
                 turn=self.turn,
                 observer_hints=self.observer_hints,
                 **({} if self.read_timeout is None else {"read_timeout": self.read_timeout}),
+                **({} if self.head_timeout is None else {"head_timeout": self.head_timeout}),
                 **kw,
             )
             self.sessions[session_id] = s
