@@ -159,6 +159,15 @@ def test_promised_event_is_kept_while_speaking_and_passed_after() -> None:
     assert inv and inv[0].trigger == "event" and inv[0].events[0].kind == "watch"
 
 
+def test_promised_event_does_not_wait_to_gather() -> None:
+    """値は動き続けているので、まとめる待ち(gather_sec)のあいだに通り過ぎてしまう。すぐ呼ぶ。"""
+    from guide.turn import TurnConfig
+
+    s = TurnState(config=TurnConfig(gather_sec=3.0))
+    s, cmds = step(s, promised())
+    assert any(isinstance(c, InvokeHead) for c in cmds)
+
+
 def test_promised_event_ignores_the_proactive_cooldown() -> None:
     s = TurnState(last_proactive_at=99.0)
     s, cmds = step(s, promised(now=100.0))
