@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncGenerator
 from importlib.resources import files
@@ -148,14 +149,31 @@ def create_app(hub: Hub, *, debug: bool = False, sessions: SessionManager | None
                 hub.connect(DEBUG_COMPONENT, _to_debugger)
         queue = ObserverQueue()
         hub.add_tap(queue.put)
-        try:
+
+        async def _pump() -> None:
             await websocket.send_json(_snapshot())
             while True:
                 ev = await queue.get()
                 await websocket.send_json({**ev, "dropped": queue.dropped})
-        except WebSocketDisconnect:
-            pass
+
+        async def _wait_disconnect() -> None:
+            # 送るだけだと切断(ブラウザを閉じた・サーバ停止)に気づけず queue.get() で
+            # 永遠に待ってしまい、Ctrl+C で止まらなくなる。受信側で切断を見張る。
+            while True:
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    return
+
+        pump = asyncio.create_task(_pump())
+        watch = asyncio.create_task(_wait_disconnect())
+        try:
+            await asyncio.wait({pump, watch}, return_when=asyncio.FIRST_COMPLETED)
         finally:
+            for t in (pump, watch):
+                t.cancel()
+            for t in (pump, watch):
+                with contextlib.suppress(asyncio.CancelledError, WebSocketDisconnect, Exception):
+                    await t
             hub.remove_tap(queue.put)
             if debug:
                 debuggers -= 1
