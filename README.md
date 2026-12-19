@@ -142,6 +142,8 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 | `GUIDE_CAPTURE_ALLOW` | 未設定 | 撮るウィンドウ(プロセス名かタイトルの一部、カンマ区切り) |
 | `GUIDE_CAPTURE_DENY` | 未設定 | 撮らないウィンドウ(同上) |
 | `GUIDE_CAPTURE_UNKNOWN` | `deny` | 決められなかったウィンドウを撮るか(`allow` で撮る) |
+| `GUIDE_OBSERVER_HINTS` | `1` | 観察係にModやログの値を見せるか(`0` で見せない。観察係だけの精度を測るとき) |
+| `GUIDE_GATHER_SEC` | `3` | ゲームのイベントが来てから何秒待ち、同じ頃のイベントとまとめて頭を呼ぶか(`0` ですぐ呼ぶ) |
 
 ## ダッシュボード
 
@@ -154,6 +156,14 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 ## Minecraft の読み取りMod
 
 `mods/minecraft-neoforge` は、Minecraft(NeoForge)のクライアント専用Modです。死亡・進捗・チャット・開いている画面・プレイヤーの状態を、ログと同じ `game.log` の形でハブへ送ります(感覚器)。評価のときは、同じ内容を画面読み取りの正解としてJSONLに残せます。正解の記録は `guide.truth.Truth` で読み、フレームの時刻から「そのとき画面に何が出ていたか」を引けます。詳しくは [mods/minecraft-neoforge/README.md](mods/minecraft-neoforge/README.md) を見てください。
+
+### 目(観察係)とModを束ねる
+
+Modやログと画面の目は対等な感覚器です。どちらかを捨てたり優先したりはせず、ゲームごとに束ねて、どう受け取るかは頭が決めます。
+
+- Modやログが読んだ値は、状態ストアの `facts.sensed[ゲーム名]` に入ります。ゲーム名は規則が名乗る名前(`Minecraft`)で、撮影可否のシステムモデルにも「これまでに出てきたゲーム」として見せるので、観察係の記憶(`facts.observed`)と同じ名前になります。頭のプロンプトでは、同じゲームの見出しの下に「観察係が見た様子」と「Modやログが読んだ値」が並びます(名前は大文字小文字・空白・記号を無視し、片方がもう片方を含めば同じとみなします)
+- 観察係が画像を1枚見るたびに、そのゲームのModの最新の値と、最近2分のModやログの出来事(5件まで)を添えます。観察係は数値を画面から読み直さず、Modに分からないことを見ます。Modがすでに伝えた死亡や進捗は notable にしません。添えた内容は `screen.observed` の `hints` に残ります
+- 待機中にゲームのイベント(Modの死亡、観察係の notable など)が来たら、`GUIDE_GATHER_SEC` 秒待って同じ頃に来た分をまとめ、頭を1回だけ呼びます。待っているあいだに話しかけられたら、その返事の呼び出しに載せます。待ち時間が過ぎた合図は `turn.gather` イベントとして記録に残ります
 
 ## 開発
 

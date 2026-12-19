@@ -42,7 +42,7 @@ async def test_log_fills_sqlite_store_and_survives_restart(tmp_path: Path) -> No
     _, mgr, to_mouth = await feed(db, head, "neoforge-ja.log")
     store = mgr.sessions["main"].store
     assert store.game == "minecraft"
-    assert store.facts["world"] == "メカニズム工場"
+    assert store.facts["sensed"]["Minecraft"]["world"] == "メカニズム工場"
     assert store.progress["deaths"] == 2
     assert [n.kind for n in store.events][:3] == ["session.user", "world.starting", "world.load"]
     # 状態が変わるたびに口へ state.changed が出る
@@ -58,7 +58,7 @@ async def test_log_fills_sqlite_store_and_survives_restart(tmp_path: Path) -> No
     mgr2 = SessionManager(Hub(), FakeHead(), db=db2)
     again = mgr2.get("main").store
     assert again.progress["advancements"] == ["石器時代", "完全に冷却された"]
-    assert again.facts["player"] == "haoling"
+    assert again.facts["sensed"]["Minecraft"]["player"] == "haoling"
     await mgr2.aclose()
 
 

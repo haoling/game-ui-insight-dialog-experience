@@ -12,9 +12,10 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, cast
 
-from guide.games import rules_for
+from guide.games import rules_for, same_game
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
@@ -38,6 +39,7 @@ from guide.turn import (
     Command,
     FinalizeStt,
     GameEvent,
+    GatherDue,
     HeadReply,
     Input,
     Interrupt,
@@ -52,7 +54,9 @@ from guide.turn import (
     SpeechStart,
     SttFinal,
     TtsDone,
+    TurnConfig,
     TurnState,
+    WaitGather,
     step,
 )
 
@@ -61,15 +65,18 @@ log = logging.getLogger(__name__)
 NERVE_SOURCE = "nerve@hub"
 MOUTH = "mouth"
 SEER = "seer"
+"""よく見える目のコンポーネント名。"""
 SCREEN_EYE = "eye-screen"
+"""画面の目のコンポーネント名(guide-eye-screen)。"""
 GAME_MOD = "mod"
 """ゲーム内のMod(Minecraft の guide_sense)。返事をゲームのチャット欄に出す。"""
-"""画面の目のコンポーネント名(guide-eye-screen)。"""
 LOOK_REQUEST = "look.request"
 """「今の画面を見て」の game.log の kind。"""
 MANUAL = "manual"
 """頼まれて撮ったフレームの reason。"""
-"""よく見える目のコンポーネント名。"""
+HINT_EVENTS = 5
+HINT_EVENTS_WITHIN_SEC = 120.0
+"""観察係に添える、Modやログの最近の出来事(何件、何秒前まで)。"""
 
 
 def to_input(env: Envelope, now: float) -> Input | None:
@@ -105,6 +112,8 @@ def to_input(env: Envelope, now: float) -> Input | None:
             if p.get("reason") == "manual":
                 data["requested"] = True  # プレイヤーが「見て」と頼んだ画面
             return GameEvent(kind="screen", now=now, data=data)
+        case "turn.gather":
+            return GatherDue()
         case "screen.classified":
             return ScreenClassified(
                 scene=str(p.get("scene", "")),
@@ -113,6 +122,25 @@ def to_input(env: Envelope, now: float) -> Input | None:
             )
         case _:
             return None
+
+
+_OWN_FACTS = frozenset({"foreground", "foreground_game", "observed", "sensed"})
+"""神経が自分で書く facts。それ以外は前の版でModやログが直に facts へ書いた値。"""
+
+
+def _move_sensed_facts(store: StateStore) -> None:
+    """前の版の状態(Modの値が facts に直にある)を、facts.sensed[ゲーム名] の形に直す。"""
+    if store.game is None or "sensed" in store.facts:
+        return
+    rules = rules_for(store.game)
+    if rules.display_name is None:
+        return
+    old = {k: v for k, v in store.facts.items() if k not in _OWN_FACTS}
+    if not old:
+        return
+    for k in old:
+        del store.facts[k]
+    store.facts["sensed"] = {rules.display_name: old}
 
 
 class Session:
@@ -130,6 +158,8 @@ class Session:
         policy: CapturePolicy | None = None,
         observer_model: Asker | None = None,
         budget: Budget | None = None,
+        turn: TurnConfig | None = None,
+        observer_hints: bool = True,
     ) -> None:
         self.session_id = session_id
         self.hub = hub
@@ -137,10 +167,12 @@ class Session:
         self.system_repair = system_repair
         self.layers = layers or PromptLayers()
         self.clock = clock
-        self.state = TurnState()
+        self.state = TurnState(config=turn or TurnConfig())
         self.db = db
         loaded = db.load(session_id) if db is not None else None
         self.store = loaded if loaded is not None else StateStore(game=game)
+        if loaded is not None:
+            _move_sensed_facts(self.store)
         self._dirty = False
         self.inbox: asyncio.Queue[Envelope] = asyncio.Queue()
         self._head_task: asyncio.Task[None] | None = None
@@ -155,6 +187,9 @@ class Session:
         self.window: dict[str, Any] | None = None
         """目が今見ている手前のウィンドウ(key, title, process, allow)。"""
         self._asking: set[asyncio.Task[None]] = set()
+        self.observer_hints = observer_hints
+        """観察係にModやログの値を見せるか。観察係だけの精度を測るときは切る。"""
+        self._timers: set[asyncio.Task[None]] = set()
 
     # ---- 起動と停止 ------------------------------------------------------
 
@@ -165,7 +200,7 @@ class Session:
     async def aclose(self) -> None:
         if self.observer is not None:
             await self.observer.aclose()
-        for t in (*self._asking, self._head_task, self._task):
+        for t in (*self._timers, *self._asking, self._head_task, self._task):
             if t is not None:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -180,8 +215,8 @@ class Session:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
                 continue
-            if self._asking:
-                await asyncio.gather(*self._asking, return_exceptions=True)
+            if self._asking or self._timers:
+                await asyncio.gather(*self._asking, *self._timers, return_exceptions=True)
                 continue
             if self.observer is not None and self.observer.busy:
                 await self.observer.wait_idle()
@@ -244,12 +279,29 @@ class Session:
     # ---- ゲームのログ ----------------------------------------------------
 
     async def _game_log(self, env: Envelope) -> bool:
-        """game.log を状態ストアに当てて記録する。ターン制御に渡すべきなら True。"""
-        rules = rules_for(env.game or self.store.game)
-        reduced = rules.reduce(self.store, env.payload)
+        """game.log を状態ストアに当てて記録する。ターン制御に渡すべきなら True。
+
+        Modやログが読んだ値は facts.sensed[ゲーム名] に入れる。ゲーム名は規則が名乗る名前
+        (Minecraft など)で、観察係の記憶(facts.observed)と名寄せして頭に並べて見せる。
+        """
+        game_id = env.game or self.store.game
+        rules = rules_for(game_id)
+        name = rules.display_name or game_id or "game"
+        self.policy.sensed_games.add(name)
+        sensed = dict(cast(dict[str, Any], self.store.facts.get("sensed") or {}))
+        own = dict(cast(dict[str, Any], sensed.get(name) or {}))
+        # 規則にはこのゲームの分の facts だけを見せる(進捗は共通)
+        view = StateStore(game=game_id, facts=own, progress=self.store.progress)
+        reduced = rules.reduce(view, env.payload)
+        update = dict(reduced.update)
+        facts = update.pop("facts", None)
+        if isinstance(facts, dict):
+            merged = {**own, **cast(dict[str, Any], facts)}
+            if merged != own:
+                update["facts"] = {"sensed": {**sensed, name: merged}}
         kind = str(env.payload.get("kind", "log"))
         if reduced.quiet:
-            changed = self.store.apply(reduced.update) if reduced.update else {}
+            changed = self.store.apply(update) if update else {}
             if changed:
                 self._dirty = True
                 await self._send_mouth(env, "state.changed", changed)
@@ -264,12 +316,42 @@ class Session:
             )
         )
         self._dirty = True
-        changed = self.store.apply(reduced.update) if reduced.update else {}
+        changed = self.store.apply(update) if update else {}
         if changed:
             await self._send_mouth(env, "state.changed", changed)
         if not reduced.notable:
             self._emit_turn(self.state.phase, env, [])
         return reduced.notable
+
+    def sensed_for(self, game: str | None) -> tuple[str, dict[str, Any]] | None:
+        """観察係のゲーム名に当たる、Modやログが読んだ値(名前と facts)。"""
+        sensed = self.store.facts.get("sensed")
+        if not isinstance(sensed, dict):
+            return None
+        for name, facts in cast(dict[str, Any], sensed).items():
+            if isinstance(facts, dict) and same_game(name, game):
+                return name, cast(dict[str, Any], facts)
+        return None
+
+    def hints_for(self, game: str | None, env: Envelope) -> dict[str, Any] | None:
+        """観察係に添える、Modやログが読んだ値と最近の出来事。無ければ None。"""
+        if not self.observer_hints:
+            return None
+        found = self.sensed_for(game)
+        if found is None:
+            return None
+        name, facts = found
+        events: list[dict[str, Any]] = []
+        for n in self.store.events:
+            if n.kind.startswith("screen"):
+                continue  # 観察係自身の出来事は「最近の変化」で別に見せている
+            try:
+                ago = (env.ts - datetime.fromisoformat(n.ts)).total_seconds()
+            except ValueError:
+                continue
+            if 0 <= ago <= HINT_EVENTS_WITHIN_SEC:
+                events.append({"ago_sec": round(ago), "kind": n.kind, "text": n.text})
+        return {"game": name, "values": facts, "events": events[-HINT_EVENTS:]}
 
     # ---- 画面(撮ってよいか → 観察係) ----------------------------------------
 
@@ -378,7 +460,8 @@ class Session:
             log.warning("dropped a frame of a window that is not allowed: %s", key)
             return
         if self.observer is not None:
-            self.observer.offer(env, w.get("group"))
+            group = w.get("group")
+            self.observer.offer(env, group, self.hints_for(group, env))
 
     async def _observed(self, env: Envelope) -> bool:
         """観察係の答えを状態ストアに当てる。頭に声をかけさせるなら True。"""
@@ -482,6 +565,10 @@ class Session:
                     self._dirty = True
                     await self._send_mouth(cause, "state.changed", changed)
                     self._emit_turn(self.state.phase, cause, [])
+            case WaitGather(seconds=seconds):
+                task = asyncio.create_task(self._gather_later(cause, seconds), name="turn-gather")
+                self._timers.add(task)
+                task.add_done_callback(self._timers.discard)
             case RequestRead(scene=scene, frame_ref=frame_ref):
                 await self.hub.send_to(
                     SEER,
@@ -491,6 +578,13 @@ class Session:
                         payload={"scene": scene, "frame_ref": frame_ref},
                     ),
                 )
+
+    async def _gather_later(self, cause: Envelope, seconds: float) -> None:
+        """少し待って、同じ頃に来たイベントをまとめて頭に渡す合図を受信箱に戻す(記録にも残る)。"""
+        await asyncio.sleep(seconds)
+        await self.hub.publish(
+            cause.child("turn.gather", NERVE_SOURCE, payload={"after_sec": seconds})
+        )
 
     async def _send_mouth(self, cause: Envelope, type_: EventType, payload: dict[str, Any]) -> bool:
         return await self.hub.send_to(MOUTH, cause.child(type_, NERVE_SOURCE, payload=payload))

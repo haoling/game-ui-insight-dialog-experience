@@ -152,7 +152,7 @@ async def test_switching_to_a_private_window_keeps_what_was_seen_in_the_game() -
     from guide.turn import InvokeHead
 
     text = situation_text(s.store, InvokeHead(1, "utterance", "なんか拾った", ()))
-    assert "観察係が最後に見た様子" in text and "seeds" in text
+    assert "ゲームごとの様子" in text and "seeds" in text
 
 
 async def test_two_games_are_remembered_separately() -> None:

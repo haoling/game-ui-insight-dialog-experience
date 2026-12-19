@@ -6,6 +6,7 @@ from hypothesis import strategies as st
 from guide.turn import (
     CancelHead,
     GameEvent,
+    GatherDue,
     HeadReply,
     Input,
     InvokeHead,
@@ -17,6 +18,7 @@ from guide.turn import (
     SpeechStart,
     SttFinal,
     TtsDone,
+    TurnConfig,
     TurnState,
     step,
 )
@@ -34,6 +36,7 @@ inputs = st.one_of(
     st.builds(TtsDone, utterance_id=st.integers(1, 6)),
     st.builds(ResultArrived, correlation_id=st.sampled_from(["a", "b", "c"])),
     st.builds(GameEvent, kind=st.just("ev"), now=st.floats(0, 1000)),
+    st.builds(GatherDue),
     st.builds(
         ScreenClassified, scene=st.just("s"), frame_ref=st.just("f"), auto_read=st.booleans()
     ),
@@ -41,9 +44,9 @@ inputs = st.one_of(
 
 
 @settings(max_examples=500)
-@given(st.lists(inputs, max_size=60))
-def test_invariants(seq: list[Input]) -> None:
-    s = TurnState()
+@given(st.lists(inputs, max_size=60), st.sampled_from([0.0, 3.0]))
+def test_invariants(seq: list[Input], gather_sec: float) -> None:
+    s = TurnState(config=TurnConfig(gather_sec=gather_sec))
     in_flight: set[int] = set()
     received: list[int] = []
     delivered: list[int] = []
@@ -75,6 +78,9 @@ def test_invariants(seq: list[Input]) -> None:
         assert (s.phase is Phase.SPEAKING) == (s.speaking is not None)
         if s.phase is not Phase.THINKING:
             assert s.in_flight_results == ()
+        # まとめて待っているイベントは、頭を呼ぶときに必ず渡す
+        if s.phase in (Phase.THINKING, Phase.SPEAKING):
+            assert s.gathering == ()
         # 結果の発話が割り込みなしに出るのは、待機に戻ってから
         if any(isinstance(c, Speak) for c in cmds):
             assert isinstance(inp, HeadReply)

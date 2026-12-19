@@ -6,6 +6,7 @@ from guide.turn.machine import (
     Command,
     FinalizeStt,
     GameEvent,
+    GatherDue,
     HeadReply,
     Input,
     Interrupt,
@@ -22,6 +23,7 @@ from guide.turn.machine import (
     TtsDone,
     TurnConfig,
     TurnState,
+    WaitGather,
     step,
 )
 
@@ -31,6 +33,7 @@ __all__ = [
     "Command",
     "FinalizeStt",
     "GameEvent",
+    "GatherDue",
     "HeadReply",
     "Input",
     "Interrupt",
@@ -47,5 +50,6 @@ __all__ = [
     "TtsDone",
     "TurnConfig",
     "TurnState",
+    "WaitGather",
     "step",
 ]

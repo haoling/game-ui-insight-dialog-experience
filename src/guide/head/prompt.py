@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from importlib.resources import files
 from typing import Any, cast
 
+from guide.games import same_game
 from guide.state import StateStore
 from guide.turn import InvokeHead
 
@@ -60,20 +61,32 @@ def _ago(ts: str, now: datetime) -> str:
     return f"{int(sec // 3600)}時間前"
 
 
-def _observed_lines(observed: dict[str, Any], front: Any, now: datetime) -> list[str]:
-    """観察係がアプリ(ゲーム)ごとに最後に見た様子。手前のものを先に、あとは新しい順。"""
+def _game_lines(
+    observed: dict[str, Any], sensed: dict[str, Any], front: Any, now: datetime
+) -> list[str]:
+    """ゲーム(アプリ)ごとに、観察係が最後に見た様子と Mod やログが読んだ値を並べる。
 
+    観察係の名前(システムモデルが付けた名前)と Mod/ログの名前(規則が名乗る名前)は名寄せして
+    同じ見出しにまとめる。手前のものを先に、あとは新しい順。
+    """
     apps = {k: cast(dict[str, Any], v) for k, v in observed.items() if isinstance(v, dict)}
     newest = sorted(apps.items(), key=lambda kv: str(kv[1].get("seen_at") or ""), reverse=True)
     newest.sort(key=lambda kv: kv[0] != front)  # 手前のものを先に(安定ソートなので残りは新しい順)
-    lines = ["", "# 観察係が最後に見た様子(アプリごと)"]
+    left = {k: cast(dict[str, Any], v) for k, v in sensed.items() if isinstance(v, dict)}
+    lines = ["", "# ゲームごとの様子(観察係が画面で見たもの + Modやログが読んだ正確な値)"]
     for app, d in newest:
         mark = "(いま手前)" if app == front else ""
         name = d.get("game") or app
-        lines.append(f"## {name}{mark} {_ago(str(d.get('seen_at')), now)}")
+        lines.append(f"## {name}{mark} 画面は{_ago(str(d.get('seen_at')), now)}")
         lines.append(f"様子: {d.get('activity') or '不明'}")
         if d.get("seen"):
             lines.append(f"画面に見えていたもの: {_dump(d['seen'])}")
+        for sname in [n for n in left if same_game(n, app) or same_game(n, str(name))]:
+            lines.append(f"Modやログが読んだ値: {_dump(left.pop(sname))}")
+    for sname, facts in left.items():
+        mark = "(いま手前)" if same_game(sname, str(front or "")) else ""
+        lines.append(f"## {sname}{mark}")
+        lines.append(f"Modやログが読んだ値: {_dump(facts)}")
     return lines
 
 
@@ -88,10 +101,13 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
     now = datetime.now(UTC)
     facts = dict(store.facts)
     observed = facts.pop("observed", None)
+    sensed = facts.pop("sensed", None)
     lines.append(f"facts: {_dump(facts)}")
     lines.append(f"進捗: {_dump(store.progress)}")
-    if isinstance(observed, dict) and observed:
-        lines += _observed_lines(cast(dict[str, Any], observed), facts.get("foreground_game"), now)
+    obs = cast(dict[str, Any], observed) if isinstance(observed, dict) else {}
+    sen = cast(dict[str, Any], sensed) if isinstance(sensed, dict) else {}
+    if obs or sen:
+        lines += _game_lines(obs, sen, facts.get("foreground_game"), now)
     if store.events:
         lines.append("")
         lines.append("# 最近のゲームの出来事(古い順。かっこは何秒前か)")
@@ -113,10 +129,24 @@ def situation_text(store: StateStore, cmd: InvokeHead) -> str:
         case "result":
             lines.append("待っていた結果が届いた。必要ならプレイヤーに伝える。")
         case "event":
-            ev = cmd.event
-            if ev is not None:
+            if len(cmd.events) > 1:
+                lines.append(
+                    "ゲームのイベント(同じ頃に届いた分をまとめた。Modと観察係が同じ出来事を"
+                    "別々に伝えていることがある):"
+                )
+            for ev in cmd.events:
                 lines.append(f"ゲームのイベント: {ev.kind} {_dump(ev.data)}")
-            lines.append("自分から話すかどうかを決める。話さないなら speak を false にする。")
+            if any(ev.data.get("requested") for ev in cmd.events):
+                lines.append(
+                    "プレイヤーが「今の画面を見て」と頼んだ(requested)。話しかけられたのと同じなので、"
+                    "観察係が見た様子をもとに必ず答える(speak を true にする)。"
+                )
+            else:
+                lines.append("自分から話すかどうかを決める。話さないなら speak を false にする。")
+    if cmd.trigger != "event" and cmd.events:
+        lines.append("")
+        lines.append("# 同じ頃に届いたゲームのイベント")
+        lines += [f"- {ev.kind} {_dump(ev.data)}" for ev in cmd.events]
     if cmd.results:
         lines.append("")
         lines.append("# 届いた結果")

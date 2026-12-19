@@ -13,6 +13,7 @@ from guide.observe import Asker, Budget, CapturePolicy
 from guide.protocol import Envelope
 from guide.session.session import Session
 from guide.statedb import StateDB
+from guide.turn import TurnConfig
 
 
 class SessionManager:
@@ -28,6 +29,8 @@ class SessionManager:
         policy: CapturePolicy | None = None,
         observer_model: Asker | None = None,
         budget: Budget | None = None,
+        turn: TurnConfig | None = None,
+        observer_hints: bool = True,
     ) -> None:
         self.hub = hub
         self.head = head
@@ -39,6 +42,8 @@ class SessionManager:
         self.observer_model = observer_model
         self.budget = budget or Budget()
         """観察係の予算はセッションをまたいで1つ。"""
+        self.turn = turn
+        self.observer_hints = observer_hints
         self.sessions: dict[str, Session] = {}
         hub.subscribe("", self._route)
 
@@ -57,6 +62,8 @@ class SessionManager:
                 policy=self.policy,
                 observer_model=self.observer_model,
                 budget=self.budget,
+                turn=self.turn,
+                observer_hints=self.observer_hints,
                 **kw,
             )
             self.sessions[session_id] = s

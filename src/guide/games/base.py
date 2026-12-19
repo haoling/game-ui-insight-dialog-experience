@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -24,11 +25,16 @@ class Reduced:
 
 
 class GameRules(Protocol):
+    display_name: str | None
+    """人が呼ぶゲームの名前。観察係(撮影可否のシステムモデル)が付けた名前と名寄せするのに使う。"""
+
     def reduce(self, store: StateStore, payload: dict[str, Any]) -> Reduced: ...
 
 
 class GenericRules:
     """規則を知らないゲーム。状態は変えず、payload の notable をそのまま使う。"""
+
+    display_name: str | None = None
 
     def reduce(self, store: StateStore, payload: dict[str, Any]) -> Reduced:
         kind = str(payload.get("kind", "log"))
@@ -43,3 +49,30 @@ def rules_for(game: str | None) -> GameRules:
 
         return MinecraftRules()
     return GenericRules()
+
+
+_NOT_WORD = re.compile(r"[\W_]+")
+
+
+def game_key(name: str) -> str:
+    """名寄せ用に、大文字小文字・空白・記号の違いを消す。
+
+    「Minecraft: Java Edition」→「minecraftjavaedition」
+    """
+    return _NOT_WORD.sub("", name.casefold())
+
+
+def same_game(a: str | None, b: str | None) -> bool:
+    """同じゲームの名前か。片方がもう片方を含んでいれば同じとみなす。
+
+    「Minecraft」と「Minecraft Java」は同じ。
+    """
+    if not a or not b:
+        return False
+    ka, kb = game_key(a), game_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    short, long_ = sorted((ka, kb), key=len)
+    return len(short) >= 3 and short in long_
