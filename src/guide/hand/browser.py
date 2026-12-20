@@ -167,8 +167,21 @@ class GameCanvas:
         return GameCanvas(self.page, self.frame, self.index, Box(**box))
 
     async def shot(self, *, quality: int = 85) -> bytes:
-        """ゲーム画面だけを JPEG で撮る(ほかのタブやデスクトップは写らない)。"""
-        return await self.locator.screenshot(type="jpeg", quality=quality, animations="allow")
+        """ゲーム画面だけを JPEG で撮る(ほかのタブやデスクトップは写らない)。
+
+        要素のスクショ(``locator.screenshot``)は使わない。あれは画面外まで撮れるように
+        Chrome の描画領域を一瞬広げる(captureBeyondViewport)ので、撮るたびに本人の
+        画面がちらつく。ここでは見えている範囲をゲームの枠で切り抜くだけにして、
+        カーソルを隠すためのスタイルも全フレームに差し込まない(caret="initial")。
+        """
+        box = (await self.refresh()).box
+        return await self.page.screenshot(
+            type="jpeg",
+            quality=quality,
+            clip={"x": box.x, "y": box.y, "width": box.width, "height": box.height},
+            animations="allow",
+            caret="initial",
+        )
 
     async def click(self, nx: float, ny: float) -> tuple[float, float]:
         """割合で指定した場所を押す。押したページ座標を返す。"""

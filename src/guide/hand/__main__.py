@@ -77,6 +77,7 @@ def _parser() -> argparse.ArgumentParser:
     rec = sub.add_parser("record", help="本人が押すたびに、場所と前後の画面を残す")
     rec.add_argument("--out", type=Path, default=Path("routine"))
     rec.add_argument("--after", type=float, default=1.0, help="押してから後の画面を撮るまでの秒数")
+    rec.add_argument("--every", type=float, default=0.5, help="押す前の画面を撮り直す間隔(秒)")
     return p
 
 
@@ -183,7 +184,9 @@ async def _record(game: Any, args: argparse.Namespace, recorder_cls: Any) -> Non
     def show(step: dict[str, Any]) -> None:
         print(f"  {step['step']:3d}手目: ({step['x']:.3f}, {step['y']:.3f})")
 
-    recorder = recorder_cls(game, args.out, after_delay=args.after, on_step=show)
+    recorder = recorder_cls(
+        game, args.out, before_interval=args.every, after_delay=args.after, on_step=show
+    )
     await recorder.start()
     loop = asyncio.get_running_loop()
     with contextlib.suppress(NotImplementedError):  # Windows の asyncio は対応していない
