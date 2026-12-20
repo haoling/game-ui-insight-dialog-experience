@@ -15,6 +15,7 @@ pytest.importorskip("PIL")
 
 from PIL import Image, ImageDraw
 
+from guide.hand.ground import Grid, Grounder, read_point, style_for, to_ratio
 from guide.hand.operator import (
     Decision,
     Limits,
@@ -91,17 +92,20 @@ async def no_sleep(_s: float) -> None:
     return None
 
 
-def tap(x: float, y: float, screen: str = "", target: str = "") -> dict[str, Any]:
+def tap(cell: str, screen: str = "", target: str = "ボタン") -> dict[str, Any]:
     return {
         "screen": screen,
         "plan": "",
         "risky": False,
         "action": "tap",
         "target": target,
-        "x": x,
-        "y": y,
+        "cell": cell,
         "reason": "押す",
     }
+
+
+GRID = Grid.for_size(320, 180)  # 16 x 9。H5 の真ん中は (0.46875, 0.5)
+H5 = (7.5 / 16, 0.5)
 
 
 def end(action: str, risky: bool = False) -> dict[str, Any]:
@@ -124,29 +128,52 @@ def operator(screen: FakeScreen, asker: ScriptedAsker, **kw: Any) -> Operator:
 
 
 def test_decision_parse_falls_back_to_stop() -> None:
-    assert Decision.parse("").action == "stop"
-    assert Decision.parse("[1, 2]").action == "stop"
-    assert Decision.parse('{"action": "jump", "reason": "x"}').action == "stop"
-    off = Decision.parse('{"action": "tap", "x": 0.79, "y": 923.0, "reason": "x"}')
+    assert (GRID.cols, GRID.rows) == (16, 9)
+    assert Decision.parse("", GRID).action == "stop"
+    assert Decision.parse("[1, 2]", GRID).action == "stop"
+    assert Decision.parse('{"action": "jump", "reason": "x"}', GRID).action == "stop"
+    off = Decision.parse('{"action": "tap", "cell": "Z12", "reason": "x"}', GRID)
     assert off.action == "stop"
     assert off.problem
-    thousand = Decision.parse('{"action": "tap", "x": 790, "y": 830, "reason": "x"}')
-    assert (thousand.action, thousand.x, thousand.y) == ("tap", 0.79, 0.83)
-    assert Decision.parse('{"action": "tap", "x": 1200, "y": 500}').action == "stop"
-    ok = Decision.parse('{"action": "tap", "x": "0.25", "y": 0.5, "risky": false}')
-    assert (ok.action, ok.x, ok.y) == ("tap", 0.25, 0.5)
+    ok = Decision.parse('{"action": "tap", "cell": "h-5", "risky": false}', GRID)
+    assert (ok.action, ok.cell) == ("tap", (7, 4))
+
+
+def test_grid_labels() -> None:
+    assert GRID.label_at(*H5) == "H5"
+    assert GRID.center(7, 4) == H5
+    assert GRID.near((7, 4), 0.5, 0.5)
+    assert not GRID.near((7, 4), 0.05, 0.05)
+    assert GRID.parse("P9") == (15, 8)
+    assert GRID.parse("Q1") is None
+
+
+def test_coordinate_styles() -> None:
+    assert style_for("bytedance/ui-tars-1.5-7b").coords == "pixel"
+    assert style_for("bytedance/ui-tars-1.5-7b").multiple == 28
+    assert style_for("qwen/qwen3-vl-8b-instruct").coords == "thousand"
+    assert style_for("someone/new-model").coords == "pixel"
+    assert style_for("someone/new-model", "ratio").coords == "ratio"
+    with pytest.raises(ValueError):
+        style_for("x", "inch")
+    assert to_ratio(500, 250, "thousand", (320, 180)) == (0.5, 0.25)
+    assert to_ratio(160, 90, "pixel", (320, 180)) == (0.5, 0.5)
+    assert to_ratio(400, 90, "pixel", (320, 180)) is None
+    assert read_point('{"found": false}') == (False, None, None)
+    assert read_point('{"found": true, "x": 12, "y": 34}') == (True, 12.0, 34.0)
+    assert read_point("click(start_box='(560,322)')") == (True, 560.0, 322.0)
+    assert read_point("(12.5, 7)") == (True, 12.5, 7.0)
+    assert read_point("わかりません")[0] is False
 
 
 async def test_runs_until_done_and_logs(tmp_path: Path) -> None:
     screen = game()
-    asker = ScriptedAsker(
-        [tap(0.5, 0.5, "ホーム", "ボーナス"), tap(0.5, 0.5, "ボーナス"), end("done")]
-    )
+    asker = ScriptedAsker([tap("H5", "ホーム", "ボーナス"), tap("H5", "ボーナス"), end("done")])
     outcome = await operator(screen, asker, log_dir=tmp_path / "run").run()
     assert outcome.status == "done"
     assert outcome.steps == 3
     assert outcome.cost == pytest.approx(0.003)
-    assert screen.clicks == [(0.5, 0.5), (0.5, 0.5)]
+    assert screen.clicks == [H5, H5]
     lines = (tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
     assert [json.loads(line)["action"] for line in lines] == ["tap", "tap", "done"]
     assert (tmp_path / "run" / "0001.jpg").exists()
@@ -158,7 +185,7 @@ async def test_runs_until_done_and_logs(tmp_path: Path) -> None:
 
 async def test_risky_screen_is_never_tapped() -> None:
     screen = game()
-    answer = tap(0.9, 0.9, "ショップ", "購入") | {"risky": True}
+    answer = tap("P9", "ショップ", "購入") | {"risky": True}
     outcome = await operator(screen, ScriptedAsker([answer])).run()
     assert outcome.status == "risky"
     assert screen.clicks == []
@@ -166,14 +193,14 @@ async def test_risky_screen_is_never_tapped() -> None:
 
 async def test_dry_run_does_not_click() -> None:
     screen = game()
-    outcome = await operator(screen, ScriptedAsker([tap(0.5, 0.5)]), dry_run=True).run()
+    outcome = await operator(screen, ScriptedAsker([tap("H5")]), dry_run=True).run()
     assert outcome.status == "dry_run"
     assert screen.clicks == []
 
 
 async def test_stops_when_tapping_changes_nothing() -> None:
     screen = game()
-    asker = ScriptedAsker([tap(0.1, 0.1)])
+    asker = ScriptedAsker([tap("A1")])
     outcome = await operator(screen, asker, limits=Limits(stuck_after=3)).run()
     assert outcome.status == "stuck"
     assert len(screen.clicks) == 3
@@ -182,11 +209,11 @@ async def test_stops_when_tapping_changes_nothing() -> None:
 
 async def test_limits_on_steps_and_cost() -> None:
     # 押すたびに行き来して画面は変わるが、終わらない
-    asker = ScriptedAsker([tap(0.5, 0.5)])
+    asker = ScriptedAsker([tap("H5")])
     outcome = await operator(game(), asker, limits=Limits(max_steps=5)).run()
     assert (outcome.status, outcome.steps) == ("max_steps", 5)
 
-    asker = ScriptedAsker([tap(0.5, 0.5)])
+    asker = ScriptedAsker([tap("H5")])
     outcome = await operator(game(), asker, limits=Limits(max_cost=0.0025)).run()
     assert (outcome.status, outcome.steps) == ("max_cost", 3)
 
@@ -229,19 +256,72 @@ async def test_examples_are_shown_with_current_screen_last(tmp_path: Path) -> No
     assert images[-1].startswith("data:image/jpeg;base64,")
 
 
-async def test_bad_coordinates_are_asked_again_once() -> None:
+async def test_bad_cell_is_asked_again_once() -> None:
     screen = game()
-    bad = tap(0.79, 923.0)
-    asker = ScriptedAsker([bad, tap(500, 500), end("done")])
+    bad = tap("Z99")
+    asker = ScriptedAsker([bad, tap("H5"), end("done")])
     outcome = await operator(screen, asker).run()
     assert outcome.status == "done"
-    assert screen.clicks == [(0.5, 0.5)]
+    assert screen.clicks == [H5]
     assert outcome.steps == 2
     retry = asker.calls[1][0]
-    assert retry[-1]["role"] == "user" and "0〜1000" in retry[-1]["content"]
+    assert retry[-1]["role"] == "user" and "cell" in retry[-1]["content"]
 
     # 聞き直しても直らなければ押さずに止まる
     screen = game()
     outcome = await operator(screen, ScriptedAsker([bad])).run()
     assert outcome.status == "stop"
     assert screen.clicks == []
+
+
+@dataclass
+class TextAsker:
+    replies: list[str]
+    model: str = "bytedance/ui-tars-1.5-7b"
+    prompts: list[str] = field(default_factory=list[str])
+
+    async def ask(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        images: Sequence[str] = (),
+        schema: Mapping[str, Any] | None = None,
+        schema_name: str = "reply",
+    ) -> Reply:
+        self.prompts.append(str(messages[-1]["content"]))
+        return Reply(
+            self.replies[min(len(self.prompts) - 1, len(self.replies) - 1)], {"cost": 0.0001}
+        )
+
+
+async def test_grounder_gives_exact_point() -> None:
+    # UI-TARS は 28 の倍数(320x180 → 308x168)にそろえた画像の画素で答える
+    screen = game()
+    ground = Grounder(TextAsker(["click(start_box='(154,84)')"]), style_for("ui-tars-1.5"))
+    asker = ScriptedAsker([tap("H5", target="ボーナスのボタン"), end("done")])
+    outcome = await operator(screen, asker, grounder=ground).run()
+    assert outcome.status == "done"
+    assert screen.clicks == [(pytest.approx(0.5), pytest.approx(0.5))]
+    assert "ボーナスのボタン" in ground.asker.prompts[0]  # type: ignore[attr-defined]
+    assert outcome.cost == pytest.approx(0.0021)
+
+
+async def test_grounder_far_from_cell_is_not_tapped(tmp_path: Path) -> None:
+    screen = game()
+    ground = Grounder(TextAsker(['{"found": true, "x": 5, "y": 5}']), style_for("x", "pixel"))
+    asker = ScriptedAsker([tap("H5")])
+    outcome = await operator(screen, asker, grounder=ground, log_dir=tmp_path / "r").run()
+    assert outcome.status == "stuck"
+    assert screen.clicks == []
+    assert "A1で見つけ" in asker.calls[-1][0][1]["content"]
+    line = json.loads((tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert line["ground"]["off"] == "A1" and line["x"] is None
+
+
+async def test_grounder_not_found_goes_back_to_planner() -> None:
+    screen = game()
+    ground = Grounder(TextAsker(['{"found": false}']), style_for("qwen3-vl"))
+    asker = ScriptedAsker([tap("H5"), end("stop")])
+    outcome = await operator(screen, asker, grounder=ground).run()
+    assert outcome.status == "stop"
+    assert screen.clicks == []
+    assert "見つけられなかった" in asker.calls[1][0][1]["content"]

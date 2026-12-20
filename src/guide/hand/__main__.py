@@ -22,8 +22,11 @@
 - ``--url`` / GUIDE_HAND_URL: 渡されたタブのうち、URL にこの文字を含むものを使う
 - ``--open URL``: 使うタブでこの URL を開く
 - ``--background``: タブを手前に出さない
-- GUIDE_HAND_MODEL: ``run`` で押す場所を決めるVLM(空なら GUIDE_OBSERVER_MODEL)。
-  接続先とキーは頭と同じ(GUIDE_HEAD_BASE_URL、GUIDE_HEAD_API_KEY)
+- GUIDE_HAND_MODEL: ``run`` の考える係(画像を読めるモデル。空なら GUIDE_OBSERVER_MODEL)
+- GUIDE_HAND_GROUNDER_MODEL: ``run`` の場所の係(推奨は bytedance/ui-tars-1.5-7b など、
+  場所の特定に強くしたモデル。空ならマスの真ん中を押す)。表に無いモデルは
+  GUIDE_HAND_GROUNDER_COORDS(pixel / ratio / thousand)で座標の書き方を選ぶ
+- 接続先とキーは頭と同じ(GUIDE_HEAD_BASE_URL、GUIDE_HEAD_API_KEY)
 """
 
 from __future__ import annotations
@@ -96,6 +99,13 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true", help="1手目を決めるだけで押さない")
     run.add_argument("--log-dir", type=Path, default=Path("runs"), help="1回ごとの記録の置き場")
     run.add_argument("--model", default=None, help="GUIDE_HAND_MODEL の代わり")
+    run.add_argument("--grounder", default=None, help="GUIDE_HAND_GROUNDER_MODEL の代わり")
+    run.add_argument(
+        "--grounder-coords",
+        default=None,
+        choices=["pixel", "ratio", "thousand"],
+        help="表に無い場所の係の座標の書き方",
+    )
     return p
 
 
@@ -221,9 +231,16 @@ async def _record(game: Any, args: argparse.Namespace, recorder_cls: Any) -> Non
 async def _operate(game: Any, args: argparse.Namespace) -> int:
     from datetime import datetime
 
-    from guide.hand.operator import Limits, Operator, load_examples, operator_head
+    from guide.hand.operator import (
+        Limits,
+        Operator,
+        grounder_from_env,
+        load_examples,
+        operator_head,
+    )
 
     head = operator_head(os.environ, model=args.model)
+    grounder = grounder_from_env(os.environ, model=args.grounder, coords=args.grounder_coords)
     if head is None:
         print("GUIDE_HAND_MODEL(か GUIDE_OBSERVER_MODEL)に画像を読めるモデルを書いてください")
         return 2
@@ -231,11 +248,14 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
     log_dir = args.log_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
 
     def show(step: dict[str, Any]) -> None:
-        where = (
-            f" ({step['x']:.2f}, {step['y']:.2f}) {step['target']}"
-            if step["action"] == "tap"
-            else ""
-        )
+        where = ""
+        if step["action"] == "tap":
+            where = f" {step['cell']} {step['target']}"
+            if step.get("x") is not None:
+                where += f" → ({step['x']:.3f}, {step['y']:.3f})"
+            ground: dict[str, Any] = step.get("ground") or {}
+            if ground and step.get("x") is None:
+                where += f" → 場所の係: 押さない({ground.get('off') or '見つからない'})"
         cost = f" ${step['cost']:.4f}" if isinstance(step.get("cost"), int | float) else ""
         print(
             f"  {step['step']:3d}手目: [{step['screen']}] {step['action']}{where}"
@@ -246,13 +266,17 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
         screen=game,
         asker=head,
         goal=args.goal,
+        grounder=grounder,
         examples=examples,
         limits=Limits(max_steps=args.max_steps, max_cost=args.max_cost),
         dry_run=args.dry_run,
         log_dir=log_dir,
         on_step=show,
     )
-    print(f"操作係: {head.model}  見本 {len(examples)} 枚  記録 {log_dir}")
+    ground = (
+        f"{grounder.asker.model}({grounder.style.name}の流儀)" if grounder else "なし(マスの真ん中)"
+    )
+    print(f"考える係: {head.model}  場所の係: {ground}  見本 {len(examples)} 枚  記録 {log_dir}")
     print("止めるときは Ctrl+C か Enter")
     loop = asyncio.get_running_loop()
     task = asyncio.create_task(operator.run())
