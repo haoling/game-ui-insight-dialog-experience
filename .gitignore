@@ -14,3 +14,8 @@ recordings/
 /screens/
 /guide-launch.toml
 /logs/
+
+# 手(guide-hand)の記録とメモ(個人の画面が入る)
+runs/
+routine/
+hand-notes/
