@@ -10,13 +10,15 @@ from collections.abc import AsyncGenerator
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, cast
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, ValidationError
 
 from guide.hub.auth import TokenGuard
 from guide.hub.core import Hub
 from guide.hub.observe import ObserverQueue, snapshot
+from guide.mouth.text import chunks
+from guide.mouth.voicevox import EngineError, Synthesizer, Voice
 from guide.protocol import Envelope, EventType
 from guide.usage import METER
 
@@ -44,6 +46,12 @@ class DebugPublish(BaseModel):
     payload: dict[str, Any] = {}
 
 
+GRACEFUL_CLOSE = frozenset({1000, 1001})
+"""自分から閉じた(正常終了・ページを閉じた)ときのWSの閉じ方。落ちたときは 1006 など。"""
+TTS_MAX_TEXT = 1000
+"""/api/tts で1回に声にできる文字数。"""
+
+
 class Say(BaseModel):
     """文字で話しかける。PTT押下 → PTT離す → 文字起こし確定 の3つとして流す。"""
 
@@ -58,14 +66,21 @@ def create_app(
     debug: bool = False,
     sessions: SessionManager | None = None,
     token: str | None = None,
+    tts: Synthesizer | None = None,
+    voice: Voice | None = None,
 ) -> FastAPI:
-    """token を渡すと、/healthz 以外は合言葉を知っているものだけがつなげる(guide.hub.auth)。"""
+    """token を渡すと、/healthz 以外は合言葉を知っているものだけがつなげる(guide.hub.auth)。
+
+    tts を渡すと、声を作る窓口(/api/tts)と、ブラウザで開く口のページ(/mouth)が使える。
+    """
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         yield
         if sessions is not None:
             await sessions.aclose()
+        if tts is not None:
+            await tts.aclose()
 
     app = FastAPI(title="GUIDE nerve hub", lifespan=lifespan)
     if token:
@@ -146,6 +161,58 @@ def create_app(
     async def dashboard() -> str:  # pyright: ignore[reportUnusedFunction]
         return files("guide.hub").joinpath("static/dashboard.html").read_text(encoding="utf-8")
 
+    @app.get("/mouth", response_class=HTMLResponse)
+    async def mouth_page() -> str:  # pyright: ignore[reportUnusedFunction]
+        return files("guide.hub").joinpath("static/mouth.html").read_text(encoding="utf-8")
+
+    def _tts() -> Synthesizer:
+        if tts is None:
+            raise HTTPException(status_code=404, detail="tts is not configured")
+        return tts
+
+    @app.get("/api/tts")
+    async def tts_audio(  # pyright: ignore[reportUnusedFunction]
+        text: str = Query(max_length=TTS_MAX_TEXT),
+        speaker: int | None = None,
+        speed: float | None = Query(default=None, ge=0.5, le=2.0),
+        pitch: float | None = Query(default=None, ge=-0.15, le=0.15),
+        intonation: float | None = Query(default=None, ge=0.0, le=2.0),
+        volume: float | None = Query(default=None, ge=0.0, le=2.0),
+    ) -> Response:
+        """文を声(WAV)にする。声の番号などを省くと神経の GUIDE_TTS_* の値。"""
+        engine = _tts()
+        if not text.strip():
+            raise HTTPException(status_code=422, detail="text is empty")
+        v = (voice or Voice(speaker=3)).but(
+            speaker=speaker, speed=speed, pitch=pitch, intonation=intonation, volume=volume
+        )
+        try:
+            wav = await engine.synthesize(text, v)
+        except EngineError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from e
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/tts/chunks")
+    async def tts_chunks(  # pyright: ignore[reportUnusedFunction]
+        text: str = Query(max_length=TTS_MAX_TEXT * 4),
+    ) -> dict[str, object]:
+        """読み上げる単位(文ごと)に分ける。口のページは1文ずつ /api/tts で声にする。"""
+        return {"chunks": chunks(text)}
+
+    @app.get("/api/tts/speakers")
+    async def tts_speakers() -> list[tuple[int, str]]:  # pyright: ignore[reportUnusedFunction]
+        try:
+            return await _tts().speakers()
+        except EngineError as e:
+            raise HTTPException(status_code=503, detail=str(e)) from e
+
+    @app.get("/api/tts/info")
+    async def tts_info() -> dict[str, object]:  # pyright: ignore[reportUnusedFunction]
+        if tts is None:
+            return {"available": False}
+        v = voice or Voice(speaker=3)
+        return {"available": True, "engine": tts.url, "speaker": v.speaker, "speed": v.speed}
+
     @app.post("/debug/publish")
     async def debug_publish(req: DebugPublish) -> dict[str, object]:  # pyright: ignore[reportUnusedFunction]
         if not debug:
@@ -214,6 +281,7 @@ def create_app(
             await websocket.send_text(env.model_dump_json())
 
         hub.connect(component, send)
+        left = False
         try:
             while True:
                 raw = await websocket.receive_text()
@@ -241,11 +309,11 @@ def create_app(
                     if isinstance(g, dict) and cast(dict[str, Any], g).get("id"):
                         conn_game = str(cast(dict[str, Any], g)["id"])
                 await hub.publish(env)
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as e:
+            left = e.code in GRACEFUL_CLOSE
         finally:
             with contextlib.suppress(Exception):
-                hub.disconnect(component)
+                hub.disconnect(component, sender=send, left=left)
 
     return app
 

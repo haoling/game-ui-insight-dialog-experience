@@ -31,6 +31,8 @@ from guide.dotenv import load_dotenv
 from guide.head import PromptLayers, head_from_env
 from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
+from guide.mouth.voicevox import DEFAULT_URL as DEFAULT_TTS_URL
+from guide.mouth.voicevox import VoicevoxEngine, voice_from_env
 from guide.observe.config import observe_from_env
 from guide.pace import PaceConfig
 from guide.session import SessionManager
@@ -116,6 +118,7 @@ def announce(host: str, port: int, token: str | None) -> None:
     shown = host if host not in ("0.0.0.0", "::", "") else (lan_address() or "<このPCのアドレス>")
     q = "?token=<合言葉>" if token else ""
     log.info("ダッシュボード: http://%s:%d/dashboard%s", shown, port, q)
+    log.info("スマホで鳴らす口: http://%s:%d/mouth%s", shown, port, q)
     log.info("目・Mod・プラグインの接続先: ws://%s:%d", shown, port)
     if not token:
         log.warning(
@@ -160,7 +163,15 @@ def main() -> None:
         observer_hints=os.environ.get("GUIDE_OBSERVER_HINTS", "1").lower()
         not in ("0", "false", "no", "off"),
     )
-    app = create_app(hub, debug=debug, sessions=sessions, token=token)
+    tts = VoicevoxEngine(os.environ.get("GUIDE_TTS_URL") or DEFAULT_TTS_URL)
+    app = create_app(
+        hub,
+        debug=debug,
+        sessions=sessions,
+        token=token,
+        tts=tts,
+        voice=voice_from_env(os.environ),
+    )
     announce(host, port, token)
     try:
         # uvicorn は止めた後に Ctrl+C を投げ直すので、uvicorn.run と同じく握りつぶす

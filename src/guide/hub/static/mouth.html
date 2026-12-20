@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<title>GUIDE の口</title>
+<style>
+  :root { color-scheme: dark; --bg: #14161a; --fg: #e8e8ea; --dim: #9a9ca3; --accent: #6cc3a0; --warn: #e3a857; --line: #2a2d34; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, sans-serif;
+         min-height: 100dvh; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 16px env(safe-area-inset-bottom); }
+  header { display: flex; align-items: center; gap: 8px; padding: 12px 0; }
+  header h1 { font-size: 16px; margin: 0; flex: 1; }
+  #status { font-size: 13px; color: var(--dim); }
+  #status.ok { color: var(--accent); }
+  #status.bad { color: var(--warn); }
+  main { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+  #now { font-size: clamp(20px, 6vw, 34px); line-height: 1.5; min-height: 3em; text-align: center; }
+  #now.idle { color: var(--dim); font-size: 18px; }
+  #log { font-size: 14px; color: var(--dim); max-height: 30vh; overflow: auto; border-top: 1px solid var(--line); padding-top: 8px; }
+  #log p { margin: 4px 0; }
+  button { font: inherit; border: 0; border-radius: 12px; padding: 14px 18px; background: var(--accent); color: #0d1f18; font-weight: 600; }
+  button.sub { background: var(--line); color: var(--fg); font-weight: 400; padding: 8px 12px; }
+  #start { font-size: 20px; padding: 18px; }
+  details { border-top: 1px solid var(--line); padding: 8px 0 16px; }
+  summary { color: var(--dim); cursor: pointer; }
+  label { display: block; margin: 10px 0 4px; font-size: 14px; color: var(--dim); }
+  select, input[type=range] { width: 100%; font: inherit; }
+  select { background: var(--line); color: var(--fg); border: 0; border-radius: 8px; padding: 8px; }
+  .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  .hint { font-size: 13px; color: var(--dim); }
+  label.chk { display: flex; gap: 8px; align-items: flex-start; color: var(--fg); margin-top: 12px; }
+  #error { color: var(--warn); font-size: 14px; min-height: 1.2em; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GUIDE の口</h1>
+  <span id="status">止まっています</span>
+</header>
+<main>
+  <div id="now" class="idle">「はじめる」を押すと、この端末で返事を読み上げます。</div>
+  <button id="start">はじめる</button>
+  <div id="error"></div>
+  <div id="log"></div>
+</main>
+<details>
+  <summary>声の設定(この端末だけ)</summary>
+  <label for="speaker">声</label>
+  <select id="speaker"><option value="">神経の設定のまま</option></select>
+  <label for="speed">話す速さ <span id="speedv"></span></label>
+  <input id="speed" type="range" min="0.5" max="2" step="0.05">
+  <label for="volume">声の大きさ <span id="volumev"></span></label>
+  <input id="volume" type="range" min="0" max="2" step="0.05">
+  <label class="chk"><input type="checkbox" id="keepAlive" checked> 裏に回っても切れにくくする(聞こえないほど小さな音を流し続けます)</label>
+  <div class="row">
+    <button class="sub" id="test">試しに読む</button>
+    <button class="sub" id="reset">設定を戻す</button>
+    <button class="sub" id="stopAll">この端末では鳴らさない</button>
+  </div>
+  <p class="hint">切れていた間の返事は、1分以内につなぎ直せば読み直します。口が2つ以上つながっているときは、最後につないだものが読み上げます。画面を消すと止まる端末があるので、読み上げ中は画面を点けたままにします。</p>
+</details>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+// ブラウザごとに同じ名前でつなぐ(読み込み直しても図に増えないように)
+const component = localStorage.getItem("guide.mouth.id") ||
+  (() => { const id = "mouth-web-" + Math.random().toString(36).slice(2, 8); localStorage.setItem("guide.mouth.id", id); return id; })();
+const audio = new Audio();
+audio.preload = "auto";
+
+const prefs = JSON.parse(localStorage.getItem("guide.mouth") || "{}");
+let speakerDefault = null, speedDefault = 1.0;
+let ws = null, running = false, retry = 1000, wakeLock = null;
+let current = null; // { utt, abort: AbortController }
+
+function setStatus(text, cls) { const s = $("status"); s.textContent = text; s.className = cls || ""; }
+function showNow(text) { const n = $("now"); n.textContent = text || "(待っています)"; n.className = text ? "" : "idle"; }
+function addLog(text) {
+  const p = document.createElement("p");
+  p.textContent = new Date().toLocaleTimeString("ja-JP", {hour: "2-digit", minute: "2-digit"}) + "  " + text;
+  $("log").prepend(p);
+  while ($("log").children.length > 30) $("log").lastChild.remove();
+}
+function savePrefs() { localStorage.setItem("guide.mouth", JSON.stringify(prefs)); }
+
+function voiceQuery() {
+  const q = new URLSearchParams();
+  if (prefs.speaker) q.set("speaker", prefs.speaker);
+  if (prefs.speed) q.set("speed", prefs.speed);
+  if (prefs.volume) q.set("volume", prefs.volume);
+  return q;
+}
+
+async function synth(text, signal) {
+  const q = voiceQuery(); q.set("text", text);
+  const r = await fetch("/api/tts?" + q, {signal});
+  if (!r.ok) {
+    let detail = r.status + "";
+    try { detail = (await r.json()).detail || detail; } catch (_) {}
+    throw new Error("声を作れませんでした: " + detail);
+  }
+  return URL.createObjectURL(await r.blob());
+}
+
+function playUrl(url, signal) {
+  return new Promise((resolve, reject) => {
+    const done = (err) => {
+      audio.onended = audio.onerror = null;
+      signal.removeEventListener("abort", onAbort);
+      URL.revokeObjectURL(url);
+      err ? reject(err) : resolve();
+    };
+    const onAbort = () => { audio.pause(); done(new DOMException("stopped", "AbortError")); };
+    signal.addEventListener("abort", onAbort);
+    audio.onended = () => done();
+    audio.onerror = () => done(new Error("再生できませんでした"));
+    audio.src = url;
+    audio.play().catch(done);
+  });
+}
+
+// 文ごとに声を作り、1文目を鳴らしているあいだに次を作る
+async function readAloud(text, signal) {
+  const r = await fetch("/api/tts/chunks?" + new URLSearchParams({text}), {signal});
+  if (!r.ok) throw new Error("文を分けられませんでした: " + r.status);
+  const parts = (await r.json()).chunks;
+  if (!parts.length) return;
+  let next = synth(parts[0], signal);
+  for (let i = 0; i < parts.length; i++) {
+    const url = await next;
+    if (i + 1 < parts.length) { next = synth(parts[i + 1], signal); next.catch(() => {}); }
+    await playUrl(url, signal);
+  }
+}
+
+function send(msg, sid) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({...msg, session_id: sid || session}));
+}
+// tts.done は tts.play が来たセッションに返す(このページのつなぎ先のセッションとは限らない)
+function done(utt, interrupted, sid) {
+  send({type: "tts.done", payload: {utterance_id: utt, interrupted}}, sid);
+}
+
+async function speak(utt, text, sid, replay) {
+  if (current) current.abort.abort();
+  const mine = {utt, abort: new AbortController()};
+  current = mine;
+  showNow(text);
+  addLog(replay ? "(読みそびれた返事)" + text : text);
+  $("error").textContent = "";
+  let interrupted = false;
+  try {
+    await readAloud(text, mine.abort.signal);
+  } catch (e) {
+    if (e.name === "AbortError") interrupted = true;
+    else $("error").textContent = e.message;
+  } finally {
+    if (utt !== null) done(utt, interrupted, sid);  // 返さないと会話が先に進まない
+    if (current === mine) { current = null; showNow(""); }
+  }
+}
+
+function stop(utt) {
+  if (current && (utt === null || utt === undefined || utt === current.utt)) current.abort.abort();
+}
+
+let session = params.get("session") || "main";
+
+let reconnectTimer = null, hiddenAt = null;
+function connect() {
+  if (!running) return;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host +
+              "/ws/" + component + "?session=" + encodeURIComponent(session);
+  setStatus("つないでいます…", "");
+  const sock = new WebSocket(url);
+  ws = sock;
+  ws.onopen = () => {
+    retry = 1000;
+    setStatus("つながっています", "ok");
+    send({type: "plugin.hello", payload: {name: "声(ブラウザ)", version: "0.1.0", provides: {mouth: true}}});
+    showNow("");
+  };
+  ws.onmessage = (ev) => {
+    let env; try { env = JSON.parse(ev.data); } catch (_) { return; }
+    if (env.error) { $("error").textContent = "神経に断られました: " + JSON.stringify(env.detail || env.error).slice(0, 200); return; }
+    const p = env.payload || {};
+    if (env.type === "tts.play") speak(p.utterance_id, String(p.text || ""), env.session_id, !!p.replay);
+    else if (env.type === "tts.stop") stop(p.utterance_id);
+  };
+  ws.onclose = () => {
+    if (ws !== sock) return;  // 自分で捨てた古い接続
+    ws = null;
+    if (current) current.abort.abort();
+    if (!running) return;
+    setStatus("切れました。つなぎ直します…", "bad");
+    reconnectTimer = setTimeout(connect, retry);
+    retry = Math.min(retry * 2, 30000);
+  };
+}
+
+// 裏から戻ったら、待たずにつなぎ直す。長く裏にいたら、見かけは開いていても止まっている
+// ことがある(スマホのブラウザは裏のページの通信を止める)ので、つなぎ直しておく
+function resume() {
+  if (!running) return;
+  const long = hiddenAt !== null && Date.now() - hiddenAt > 30000;
+  hiddenAt = null;
+  if (ws && ws.readyState === WebSocket.OPEN && long) {
+    const old = ws; ws = null; old.close(1000);
+  }
+  retry = 1000;
+  connect();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") hiddenAt = Date.now();
+  else resume();
+});
+window.addEventListener("online", resume);
+window.addEventListener("pageshow", resume);
+
+// 裏に回っても止められにくくするため、聞こえないほど小さな音を流し続ける。
+// スマホのブラウザは、音を鳴らしているページは裏でも止めない(無音だと鳴らしていない扱い)
+const keep = new Audio();
+keep.loop = true;
+function quietNoise() {
+  const rate = 8000, n = rate;  // 1秒
+  const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round((Math.random() * 2 - 1) * 24), true);  // 約 -67dBFS
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+}
+function startKeep() {
+  if (!$("keepAlive").checked) return;
+  if (!keep.src) keep.src = quietNoise();
+  keep.play().catch(() => {});
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: "GUIDE の口", artist: "返事を待っています" });
+  }
+}
+function stopKeep() { keep.pause(); }
+
+async function keepAwake() {
+  try { if ("wakeLock" in navigator && running) wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") keepAwake(); });
+
+// 音はタップの中で一度鳴らしておかないと、スマホでは後から鳴らせない
+const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+
+$("start").onclick = async () => {
+  audio.src = SILENCE;
+  try { await audio.play(); } catch (_) {}
+  startKeep();
+  running = true;
+  $("start").hidden = true;
+  keepAwake();
+  try {
+    const info = await (await fetch("/api/info")).json();
+    if (!params.get("session") && info.default_session) session = info.default_session;
+  } catch (_) {}
+  connect();
+};
+
+$("stopAll").onclick = () => {
+  running = false;
+  stopKeep();
+  if (current) current.abort.abort();
+  if (ws) ws.close(1000);
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  setStatus("止まっています", "");
+  $("start").hidden = false;
+  showNow("");
+};
+
+$("test").onclick = async () => {
+  audio.src = SILENCE;
+  try { await audio.play(); } catch (_) {}
+  speak(null, "テストです。この声で読み上げます。");
+};
+
+function syncControls() {
+  $("speaker").value = prefs.speaker || "";
+  $("speed").value = prefs.speed || speedDefault;
+  $("speedv").textContent = Number($("speed").value).toFixed(2);
+  $("volume").value = prefs.volume || 1;
+  $("volumev").textContent = Number($("volume").value).toFixed(2);
+}
+$("speaker").onchange = () => { prefs.speaker = $("speaker").value || undefined; savePrefs(); };
+$("speed").oninput = () => { prefs.speed = $("speed").value; savePrefs(); syncControls(); };
+$("volume").oninput = () => { prefs.volume = $("volume").value; savePrefs(); syncControls(); };
+$("keepAlive").checked = prefs.keepAlive !== false;
+$("keepAlive").onchange = () => {
+  prefs.keepAlive = $("keepAlive").checked; savePrefs();
+  if (!running) return;
+  if (prefs.keepAlive) startKeep(); else stopKeep();
+};
+$("reset").onclick = () => { for (const k of Object.keys(prefs)) delete prefs[k]; savePrefs(); syncControls(); };
+
+(async () => {
+  try {
+    const info = await (await fetch("/api/tts/info")).json();
+    if (!info.available) { $("error").textContent = "この神経では声を作れません(読み上げエンジンが設定されていません)"; return; }
+    speakerDefault = info.speaker; speedDefault = info.speed || 1.0;
+    const list = await (await fetch("/api/tts/speakers")).json();
+    for (const [id, name] of list) {
+      const o = document.createElement("option");
+      o.value = id; o.textContent = name + (id === speakerDefault ? "(神経の設定)" : "");
+      $("speaker").append(o);
+    }
+  } catch (e) {
+    $("error").textContent = "読み上げエンジンにつながりません。神経のPCで VOICEVOX を起動してください";
+  } finally {
+    syncControls();
+  }
+})();
+</script>
+</body>
+</html>

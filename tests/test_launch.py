@@ -87,14 +87,15 @@ def test_bad_config(procs: list[dict[str, object]]) -> None:
 
 
 def test_default_config() -> None:
-    win = default_config_data({"GUIDE_MINECRAFT_LOG": "x"}, windows=True)
+    win = default_config_data({"GUIDE_MINECRAFT_LOG": "x", "GUIDE_TTS_SPEAKER": "3"}, windows=True)
     assert [(p["run"], p.get("enabled", True)) for p in win["process"]] == [
         ("guide-nerve", True),
         ("guide-eye-screen", True),
         ("guide-eye-minecraft", True),
+        ("guide-mouth", True),
     ]
     other = default_config_data({}, windows=False)
-    assert [p.get("enabled", True) for p in other["process"]] == [True, False, False]
+    assert [p.get("enabled", True) for p in other["process"]] == [True, False, False, False]
 
 
 def test_load_example_config() -> None:
@@ -310,3 +311,51 @@ def test_ui_starts_and_stops(tmp_path: Path) -> None:
         assert client.post("/api/stop/s", headers=h).json() == {"ok": True}
         assert client.get("/api/state").json()["processes"][0]["active"] is False
         assert client.post("/api/start/nope", headers=h).status_code == 404
+
+
+def test_ui_lists_voices_and_tests_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import guide.launch_ui as ui
+    from guide.mouth.voicevox import EngineError, Voice
+
+    played: list[bytes] = []
+    synthesized: list[tuple[str, Voice]] = []
+
+    class FakeEngine:
+        def __init__(self, url: str, timeout: float = 0) -> None:
+            self.url = url
+
+        async def speakers(self) -> list[tuple[int, str]]:
+            if "down" in self.url:
+                raise EngineError("つながりません")
+            return [(3, "ずんだもん(ノーマル)")]
+
+        async def synthesize(self, text: str, voice: Voice) -> bytes:
+            synthesized.append((text, voice))
+            return b"RIFF"
+
+        async def aclose(self) -> None:
+            pass
+
+    class FakePlayer:
+        async def play(self, wav: bytes) -> None:
+            played.append(wav)
+
+    monkeypatch.setattr(ui, "VoicevoxEngine", FakeEngine)
+    monkeypatch.setattr(ui, "default_player", lambda: FakePlayer())
+    client, _ = _ui(tmp_path)
+    client.cookies.set(COOKIE, "k" * 20)
+    assert client.get("/api/voices").json() == {"ok": True, "voices": [[3, "ずんだもん(ノーマル)"]]}
+    assert client.get("/api/voices", params={"url": "http://down:1"}).json()["ok"] is False
+    assert client.get("/api/voices", params={"url": "file:///x"}).json()["ok"] is False
+    r = client.post(
+        "/api/voice-test",
+        json={"speaker": "3", "speed": "1.2", "volume": ""},
+        headers={"X-Guide-Launch": "1"},
+    )
+    assert r.json() == {"ok": True}
+    assert played == [b"RIFF"]
+    assert synthesized[0][1] == Voice(speaker=3, speed=1.2, volume=1.0)
+    voice_field = next(
+        f for f in client.get("/api/settings").json()["fields"] if f["kind"] == "voice"
+    )
+    assert voice_field["key"] == "GUIDE_TTS_SPEAKER"

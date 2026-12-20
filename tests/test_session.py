@@ -287,3 +287,54 @@ def test_say_defaults_to_main_session_without_debug() -> None:
     hub = Hub()
     with TestClient(create_app(hub, sessions=SessionManager(hub, FakeHead()))) as client:
         assert client.post("/api/say", json={"text": "やあ"}).json()["session_id"] == "main"
+
+
+async def test_mouth_that_reconnects_soon_reads_the_missed_reply() -> None:
+    now = [100.0]
+    rig = Rig()
+    rig.sessions._clock = lambda: now[0]  # pyright: ignore[reportPrivateUsage]
+    await rig.say("こんにちは")  # 口がいないので文字だけ
+    got: list[Envelope] = []
+
+    async def web_mouth(e: Envelope) -> None:
+        got.append(e)
+
+    rig.hub.connect("mouth-web-x", web_mouth)
+    hello = {"name": "声(ブラウザ)", "provides": {"mouth": True}}
+    now[0] = 130.0
+    await rig.hub.publish(
+        env("plugin.hello", hello, source="mouth-web-x@plugin", session_id="debug")
+    )
+    await rig.sessions.wait_idle()
+    plays = [e for e in got if e.type == "tts.play"]
+    assert [e.payload for e in plays] == [
+        {"utterance_id": 1, "text": "「こんにちは」って言ったね。", "replay": True}
+    ]
+    assert plays[0].session_id == "s1"
+    # 一度読んだら、もう読み直さない
+    await rig.hub.publish(
+        env("plugin.hello", hello, source="mouth-web-x@plugin", session_id="debug")
+    )
+    await rig.sessions.wait_idle()
+    assert len([e for e in got if e.type == "tts.play"]) == 1
+    await rig.close()
+
+
+async def test_missed_reply_is_not_replayed_after_a_while() -> None:
+    now = [100.0]
+    rig = Rig()
+    rig.sessions._clock = lambda: now[0]  # pyright: ignore[reportPrivateUsage]
+    await rig.say("こんにちは")
+    got: list[Envelope] = []
+
+    async def web_mouth(e: Envelope) -> None:
+        got.append(e)
+
+    rig.hub.connect("mouth-web-x", web_mouth)
+    now[0] = 200.0
+    await rig.hub.publish(
+        env("plugin.hello", {"provides": {"mouth": True}}, source="mouth-web-x@plugin")
+    )
+    await rig.sessions.wait_idle()
+    assert [e for e in got if e.type == "tts.play"] == []
+    await rig.close()

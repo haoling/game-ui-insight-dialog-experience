@@ -47,6 +47,9 @@ from guide.launch import (
     read_dotenv,
     update_dotenv,
 )
+from guide.mouth.player import default_player
+from guide.mouth.voicevox import DEFAULT_URL as DEFAULT_TTS_URL
+from guide.mouth.voicevox import EngineError, Voice, VoicevoxEngine
 
 COOKIE = "guide_launch"
 HEADER = "x-guide-launch"
@@ -58,7 +61,7 @@ class Field:
     label: str
     group: str
     help: str = ""
-    kind: str = "text"  # text / secret / select / check
+    kind: str = "text"  # text / secret / select / check / voice(声の一覧から選ぶ)
     options: tuple[tuple[str, str], ...] = ()
     placeholder: str = ""
     advanced: bool = False
@@ -159,6 +162,35 @@ FIELDS: tuple[Field, ...] = (
         "Minecraft",
         "CurseForge なら Instances\\<パック>\\logs\\latest.log。空なら公式ランチャーの場所",
         placeholder="C:\\Users\\you\\curseforge\\minecraft\\Instances\\MyPack\\logs\\latest.log",
+    ),
+    Field(
+        "GUIDE_TTS_SPEAKER",
+        "声",
+        "声",
+        "VOICEVOX を起動しておくと一覧から選べます。選ぶと下の「声の読み上げ」も使うになります",
+        kind="voice",
+    ),
+    Field(
+        "GUIDE_TTS_SPEED",
+        "話す速さ",
+        "声",
+        "1.0 がふつう。1.2 で少し速く",
+        placeholder="1.0",
+    ),
+    Field(
+        "GUIDE_TTS_VOLUME",
+        "声の大きさ",
+        "声",
+        "1.0 がふつう",
+        placeholder="1.0",
+    ),
+    Field(
+        "GUIDE_TTS_URL",
+        "読み上げエンジンのアドレス",
+        "声",
+        "VOICEVOX 以外の互換エンジンを使うときだけ(AivisSpeech は http://127.0.0.1:10101)",
+        placeholder="http://127.0.0.1:50021",
+        advanced=True,
     ),
     Field(
         "GUIDE_RECORD_DIR",
@@ -397,6 +429,9 @@ class LauncherState:
         }
 
 
+VOICE_SAMPLE = "こんにちは。この声で、返事を読み上げます。"
+
+
 def create_app(st: LauncherState) -> FastAPI:
     app = FastAPI(title="GUIDE launcher", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -485,6 +520,54 @@ def create_app(st: LauncherState) -> FastAPI:
             else:
                 await sup.children[name].stop()
                 sup.start(name)
+        return JSONResponse({"ok": True})
+
+    def _engine_url(url: str) -> str:
+        url = (url or st.env().get("GUIDE_TTS_URL") or DEFAULT_TTS_URL).strip()
+        if not url.startswith(("http://", "https://")):
+            raise EngineError(f"{url} は http:// か https:// で始まるアドレスにしてください")
+        return url
+
+    @app.get("/api/voices")
+    async def voices(url: str = "") -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        """読み上げエンジンの声の一覧。"""
+        try:
+            engine = VoicevoxEngine(_engine_url(url), timeout=5.0)
+            try:
+                found = await engine.speakers()
+            finally:
+                await engine.aclose()
+        except EngineError as e:
+            return JSONResponse({"ok": False, "error": str(e)})
+        return JSONResponse({"ok": True, "voices": found})
+
+    @app.post("/api/voice-test")
+    async def voice_test(request: Request) -> JSONResponse:  # pyright: ignore[reportUnusedFunction]
+        """選んだ声で見本を読み、このPCで鳴らす。"""
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "形が違います"}, status_code=400)
+        b: dict[str, Any] = body  # pyright: ignore[reportUnknownVariableType]
+        try:
+            voice = Voice(
+                speaker=int(b.get("speaker") or 3),
+                speed=float(b.get("speed") or 1.0),
+                volume=float(b.get("volume") or 1.0),
+            )
+        except (TypeError, ValueError):
+            return JSONResponse({"ok": False, "error": "声の番号・速さ・大きさは数で入れます"})
+        player = default_player()
+        if player is None:
+            return JSONResponse({"ok": False, "error": "このPCでは音を鳴らせません"})
+        try:
+            engine = VoicevoxEngine(_engine_url(str(b.get("url") or "")), timeout=15.0)
+            try:
+                wav = await engine.synthesize(VOICE_SAMPLE, voice)
+            finally:
+                await engine.aclose()
+        except EngineError as e:
+            return JSONResponse({"ok": False, "error": str(e)})
+        await player.play(wav)
         return JSONResponse({"ok": True})
 
     @app.post("/api/{action}")

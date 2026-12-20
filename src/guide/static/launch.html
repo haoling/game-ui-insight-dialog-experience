@@ -49,7 +49,8 @@
   .row .warn { grid-column: 2; color: var(--warn); font-size: 12px; }
   .row input[type=text], .row input[type=password], .row select { width: 100%; }
   .inline { display: flex; gap: 6px; }
-  .inline input { flex: 1; }
+  .inline input, .inline select { flex: 1; min-width: 0; }
+  .inline button { white-space: nowrap; }
   details summary { cursor: pointer; color: var(--muted); margin: 4px 0 10px; }
   .plug { display: grid; grid-template-columns: 140px 1fr auto auto auto; gap: 6px; align-items: center; margin-bottom: 6px; }
   .chk { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
@@ -229,6 +230,16 @@ function fieldRow(f) {
     input = el("select", { id }, f.options.map(([v, label]) => el("option", { value: v }, label)));
     input.value = f.value || "";
     if (input.value !== (f.value || "")) { input.append(el("option", { value: f.value }, f.value)); input.value = f.value; }
+  } else if (f.kind === "voice") {
+    const sel = el("select", { id }, el("option", { value: "" }, "(選んでいません)"));
+    if (f.value) { sel.append(el("option", { value: f.value }, `番号 ${f.value}`)); sel.value = f.value; }
+    sel.addEventListener("change", () => {
+      const use = document.querySelector('#builtins input[data-run="guide-mouth"]');
+      if (use && sel.value) use.checked = true;
+    });
+    input = el("div", { class: "inline" }, sel,
+      el("button", { onclick: (e) => { e.preventDefault(); testVoice(); } }, "試しに聞く"),
+      el("button", { onclick: (e) => { e.preventDefault(); loadVoices(); } }, "一覧を読み込み直す"));
   } else if (f.kind === "check") {
     input = el("input", { type: "checkbox", id });
     input.checked = ["1", "true", "yes"].includes((f.value || "").toLowerCase());
@@ -253,9 +264,47 @@ function fieldRow(f) {
   const row = el("div", { class: "row" }, el("label", { for: id }, f.label), input);
   if (f.help) row.append(el("div", { class: "help" }, f.help));
   if (f.overridden) row.append(el("div", { class: "warn" }, "Windows の環境変数で設定されているので、そちらが使われます"));
+  if (f.kind === "voice") row.append(el("div", { class: "help", id: "voiceMsg" }));
   if (f.key === "GUIDE_TOKEN") row.append(el("div", { class: "warn hidden", id: "tokenWarn" },
     "ほかの機器からつなぐときは、合言葉を決めてください(決めないと同じネットワークの誰でも使えてしまいます)"));
   return row;
+}
+
+// ---- 声 ----
+function voiceMsg(text, bad, link) {
+  const m = $("voiceMsg"); if (!m) return;
+  m.textContent = text; m.className = bad ? "warn" : "help";
+  if (link) m.append(" ", el("a", { href: link, target: "_blank", rel: "noopener" }, "VOICEVOX を入手する"));
+}
+
+async function loadVoices() {
+  const sel = $("f_GUIDE_TTS_SPEAKER"); if (!sel) return;
+  voiceMsg("読み上げエンジンに声の一覧を聞いています…");
+  const url = $("f_GUIDE_TTS_URL")?.value || "";
+  let r;
+  try { r = await (await fetch("/api/voices?" + new URLSearchParams({ url }))).json(); }
+  catch (e) { voiceMsg("一覧を読めませんでした", true); return; }
+  if (!r.ok) {
+    voiceMsg("VOICEVOX が見つかりません。VOICEVOX を起動してから「一覧を読み込み直す」を押してください。", true,
+      "https://voicevox.hiroshiba.jp/");
+    return;
+  }
+  const keep = sel.value;
+  sel.textContent = "";
+  sel.append(el("option", { value: "" }, "(選んでいません)"));
+  for (const [id, name] of r.voices) sel.append(el("option", { value: String(id) }, name));
+  if (keep && !r.voices.some(([id]) => String(id) === keep)) sel.append(el("option", { value: keep }, `番号 ${keep}(このエンジンにありません)`));
+  sel.value = keep;
+  voiceMsg(`${r.voices.length} 個の声があります。選んで「試しに聞く」で、このPCで鳴らせます。`);
+}
+
+async function testVoice() {
+  const speaker = $("f_GUIDE_TTS_SPEAKER")?.value;
+  if (!speaker) { voiceMsg("先に声を選んでください", true); return; }
+  voiceMsg("読んでいます…");
+  const r = await post("/api/voice-test", { speaker, url: $("f_GUIDE_TTS_URL")?.value || "",
+    speed: $("f_GUIDE_TTS_SPEED")?.value || "", volume: $("f_GUIDE_TTS_VOLUME")?.value || "" });
+  voiceMsg(r.ok ? "気に入ったら「保存」を押してください" : (r.error || "鳴らせませんでした"), !r.ok);
 }
 
 function checkWarn() {
@@ -293,6 +342,7 @@ async function loadSettings() {
     form.append(fs);
   }
   $("f_GUIDE_HOST")?.addEventListener("change", checkWarn);
+  loadVoices();
   checkWarn();
   const b = $("builtins"); b.textContent = "";
   const pl = $("plugins"); pl.textContent = "";

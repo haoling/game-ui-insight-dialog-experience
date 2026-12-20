@@ -6,7 +6,8 @@
 合言葉は次のどれかで渡す(先に見つかったものを使う):
 
 1. ``Authorization: Bearer <合言葉>`` ヘッダ(目・Mod・プラグイン)
-2. クッキー ``guide_token``(ダッシュボード。一度 ``/dashboard?token=<合言葉>`` で開くと付く)
+2. クッキー ``guide_token``(ダッシュボードと口のページ。一度 ``/dashboard?token=<合言葉>`` で
+   開くと付く)
 3. クエリ ``?token=<合言葉>``(ヘッダを付けられないクライアント向け)
 
 ``/healthz`` だけは合言葉なしで答える(k8s の生存確認や、つながるかの確認用)。
@@ -22,6 +23,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 COOKIE = "guide_token"
 OPEN_PATHS = frozenset({"/healthz"})
+COOKIE_PAGES = frozenset({"/dashboard", "/mouth"})
+"""``?token=`` 付きで開くと、合言葉をクッキーにしてアドレス欄から消すページ。"""
 COOKIE_MAX_AGE = 60 * 60 * 24 * 365
 
 _DENIED_TEXT = (
@@ -95,7 +98,7 @@ class TokenGuard:
             scope["type"] == "http"
             and where == "query"
             and scope.get("method") == "GET"
-            and scope.get("path") == "/dashboard"
+            and scope.get("path") in COOKIE_PAGES
         ):
             # ブラウザで ?token= 付きで開いたら、クッキーにしてアドレス欄から合言葉を消す
             await _redirect_with_cookie(scope, send, self.token)
