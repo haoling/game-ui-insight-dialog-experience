@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib
 import logging
 import os
 import sys
@@ -171,7 +172,7 @@ async def _level(device: str | None) -> int:
 
 async def run(args: argparse.Namespace) -> int:
     try:
-        import sounddevice  # noqa: F401  # pyright: ignore[reportMissingImports, reportUnusedImport]
+        importlib.import_module("sounddevice")
     except (ImportError, OSError) as e:
         log.error(
             "マイクを使う部品がありません(%r)。uv run --extra ear guide-ear で起動してください", e

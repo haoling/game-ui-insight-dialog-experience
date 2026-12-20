@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -40,14 +41,18 @@ def level(pcm: bytes) -> float:
     return float(np.sqrt(np.mean(x * x)))
 
 
+def _sd() -> Any:
+    """sounddevice(extra "ear")。入っていない環境でも型が決まるよう Any で受ける。"""
+    return importlib.import_module("sounddevice")
+
+
 def list_devices() -> list[tuple[int, str, bool]]:
     """(番号, 名前, 既定か) の並び。入力できるものだけ。"""
-    import sounddevice as sd  # pyright: ignore[reportMissingImports]
-
-    default = sd.default.device[0]  # pyright: ignore[reportUnknownMemberType]
+    sd = _sd()
+    default: Any = sd.default.device[0]
     out: list[tuple[int, str, bool]] = []
-    for i, d in enumerate(sd.query_devices()):  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType, reportUnknownVariableType]
-        dev: dict[str, Any] = d  # pyright: ignore[reportUnknownVariableType]
+    devices: list[dict[str, Any]] = list(sd.query_devices())
+    for i, dev in enumerate(devices):
         if int(dev.get("max_input_channels", 0)) > 0:
             out.append((i, str(dev.get("name", "")), i == default))
     return out
@@ -68,7 +73,7 @@ class Microphone:
         self._stream: Any = None
 
     def open(self, loop: asyncio.AbstractEventLoop) -> None:
-        import sounddevice as sd  # pyright: ignore[reportMissingImports]
+        sd = _sd()
 
         def opener(rate: int) -> Any:
             def callback(indata: Any, frames: int, time: Any, status: Any) -> None:
@@ -77,7 +82,7 @@ class Microphone:
                     data = resample(data, rate, RATE)
                 loop.call_soon_threadsafe(self.on_chunk, data)
 
-            stream = sd.RawInputStream(  # pyright: ignore[reportUnknownMemberType]
+            stream: Any = sd.RawInputStream(
                 samplerate=rate,
                 blocksize=round(rate * BLOCK_SEC),
                 channels=1,
@@ -85,13 +90,13 @@ class Microphone:
                 device=self.device,
                 callback=callback,
             )
-            stream.start()  # pyright: ignore[reportUnknownMemberType]
+            stream.start()
             return stream
 
         try:
             self._stream = opener(RATE)
         except Exception as e:
-            info: Any = sd.query_devices(self.device, "input")  # pyright: ignore[reportUnknownMemberType]
+            info: Any = sd.query_devices(self.device, "input")
             rate = int(info["default_samplerate"])
             log.info("マイクを %dHz で開けなかったので %dHz で開きます(%r)", RATE, rate, e)
             self._stream = opener(rate)
