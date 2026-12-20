@@ -87,15 +87,17 @@ def test_bad_config(procs: list[dict[str, object]]) -> None:
 
 
 def test_default_config() -> None:
-    win = default_config_data({"GUIDE_MINECRAFT_LOG": "x", "GUIDE_TTS_SPEAKER": "3"}, windows=True)
+    env = {"GUIDE_MINECRAFT_LOG": "x", "GUIDE_TTS_SPEAKER": "3", "GUIDE_HEAD": "openai"}
+    win = default_config_data(env, windows=True)
     assert [(p["run"], p.get("enabled", True)) for p in win["process"]] == [
         ("guide-nerve", True),
         ("guide-eye-screen", True),
         ("guide-eye-minecraft", True),
         ("guide-mouth", True),
+        ("guide-consult", True),
     ]
     other = default_config_data({}, windows=False)
-    assert [p.get("enabled", True) for p in other["process"]] == [True, False, False, False]
+    assert [p.get("enabled", True) for p in other["process"]] == [True, False, False, False, False]
 
 
 def test_load_example_config() -> None:

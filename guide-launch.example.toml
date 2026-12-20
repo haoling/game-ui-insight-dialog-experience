@@ -47,6 +47,13 @@ run = "guide-mouth"
 enabled = false
 # args = ["--speaker", "3", "--speed", "1.1"]
 
+# ---- 攻略の相談役(作戦係・調査係) ----
+# 「このボスどう倒す?」と聞くと、Web検索で調べて出典付きで答えます(OpenRouter のキーで検索)。
+# 調べたことは knowledge/<ゲーム名>/ にメモとして残ります。
+[[process]]
+run = "guide-consult"
+enabled = false
+
 # ---- プラグイン ----
 # command の先頭の python は、ランチャーと同じ Python(uv の環境)になります。
 # Python 以外のプラグインも、実行ファイルのパスを書けば起動できます。

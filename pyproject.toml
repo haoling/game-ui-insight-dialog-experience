@@ -35,6 +35,7 @@ guide-hand = "guide.hand.__main__:main"
 guide-observe = "guide.observe.__main__:main"
 guide-launch = "guide.launch:main"
 guide-mouth = "guide.mouth.main:main"
+guide-consult = "guide.consult.main:main"
 
 [dependency-groups]
 dev = [

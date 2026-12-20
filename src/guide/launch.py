@@ -58,6 +58,7 @@ BUILTINS: dict[str, str] = {
     "guide-eye-screen": "画面の目",
     "guide-eye-minecraft": "Minecraft のログの目",
     "guide-mouth": "声の読み上げ(VOICEVOX)",
+    "guide-consult": "攻略の相談役(作戦係・調査係)",
 }
 
 
@@ -218,6 +219,11 @@ def default_config_data(environ: Mapping[str, str], *, windows: bool) -> dict[st
             {
                 "run": "guide-mouth",
                 "enabled": bool(environ.get("GUIDE_TTS_SPEAKER") or environ.get("GUIDE_TTS_URL")),
+            },
+            {
+                # 本物の頭(OpenRouter など)を使うときだけ。検索も同じキーで行う
+                "run": "guide-consult",
+                "enabled": environ.get("GUIDE_HEAD", "").lower() == "openai",
             },
         ],
     }

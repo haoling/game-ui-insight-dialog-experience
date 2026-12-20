@@ -20,6 +20,8 @@ ROLE_LABELS = {
     "observer": "観察係",
     "system": "システムモデル",
     "hand": "操作係",
+    "strategy": "作戦係",
+    "research": "調査係",
 }
 
 

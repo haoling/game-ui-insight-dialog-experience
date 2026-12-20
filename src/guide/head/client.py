@@ -236,11 +236,13 @@ class OpenAICompatHead:
         images: Sequence[str] = (),
         schema: Mapping[str, Any] | None = None,
         schema_name: str = "reply",
+        extra: Mapping[str, Any] | None = None,
     ) -> Completion:
         """schema を渡すと(structured のとき)その JSONスキーマで答えさせる。
 
         観察係や「撮ってよいか」の判定など、頭以外の係も同じ接続で使う。
         OpenRouter なら usage に実際の費用(cost、ドル)が入る。
+        extra は本文にそのまま足す欄(調査係の検索ツール ``tools`` など)。
         """
         if needs_cache_control(self.model, self.cache):
             messages = mark_cache(messages)
@@ -254,6 +256,8 @@ class OpenAICompatHead:
                 "type": "json_schema",
                 "json_schema": {"name": schema_name, "strict": False, "schema": dict(schema)},
             }
+        if extra:
+            body.update(extra)
         return await self._post(body)
 
     def as_system_repair(self) -> SystemRepair:
