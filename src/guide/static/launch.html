@@ -1,0 +1,357 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GUIDE ランチャー</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --line: #2a2f3a; --text: #e6e8ee; --muted: #8a93a6;
+    --accent: #4cc2ff; --ok: #5ad08a; --warn: #ffb347; --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 system-ui, "Yu Gothic UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0 12px 0 0; }
+  .tabs { display: flex; gap: 4px; }
+  .tab { background: none; border: 1px solid transparent; color: var(--muted); }
+  .tab.on { color: var(--text); border-color: var(--line); background: var(--panel); }
+  .spacer { flex: 1; }
+  button, input, select { background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; font: inherit; }
+  button { cursor: pointer; } button:hover { border-color: var(--accent); }
+  button.primary { background: #1f3a52; border-color: var(--accent); }
+  button.danger:hover { border-color: var(--bad); }
+  button:disabled { opacity: .5; cursor: default; }
+  a { color: var(--accent); }
+  main { padding: 16px; max-width: 1100px; margin: 0 auto; }
+  .hidden { display: none !important; }
+  .procs { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .proc { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--panel); }
+  .proc .top { display: flex; align-items: center; gap: 8px; }
+  .proc .name { font-weight: 600; flex: 1; }
+  .proc .st { color: var(--muted); font-size: 12px; margin: 2px 0 8px; }
+  .proc .btns { display: flex; gap: 6px; }
+  .proc .btns button { padding: 3px 10px; font-size: 12px; }
+  .proc.off { opacity: .55; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.running { background: var(--ok); } .dot.waiting { background: var(--warn); } .dot.failed { background: var(--bad); }
+  .logbar { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
+  #log { height: calc(100vh - 290px); min-height: 240px; overflow: auto; background: #0b0d11; border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px; font: 12px/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  #log .n { color: var(--accent); }
+  #log .l { color: var(--warn); }
+  fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 0 0 14px; padding: 10px 14px 4px; background: var(--panel); }
+  legend { padding: 0 6px; font-weight: 600; }
+  .row { display: grid; grid-template-columns: 240px 1fr; gap: 4px 14px; align-items: start; margin-bottom: 12px; }
+  .row label { padding-top: 6px; }
+  .row .help { grid-column: 2; color: var(--muted); font-size: 12px; margin-top: -2px; }
+  .row .warn { grid-column: 2; color: var(--warn); font-size: 12px; }
+  .row input[type=text], .row input[type=password], .row select { width: 100%; }
+  .inline { display: flex; gap: 6px; }
+  .inline input { flex: 1; }
+  details summary { cursor: pointer; color: var(--muted); margin: 4px 0 10px; }
+  .plug { display: grid; grid-template-columns: 140px 1fr auto auto auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .chk { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+  .savebar { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+  #msg { font-size: 13px; }
+  #msg.ok { color: var(--ok); } #msg.bad { color: var(--bad); }
+  .note { color: var(--muted); font-size: 12px; }
+  .welcome { border: 1px solid var(--accent); border-radius: 10px; padding: 10px 14px; margin-bottom: 14px; background: #13202b; }
+  @media (max-width: 700px) { .row { grid-template-columns: 1fr; } .row .help, .row .warn { grid-column: 1; } .plug { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>GUIDE ランチャー</h1>
+  <div class="tabs">
+    <button class="tab on" data-tab="run">動かす</button>
+    <button class="tab" data-tab="settings">設定</button>
+  </div>
+  <div class="spacer"></div>
+  <button class="primary" id="startAll">全部起動</button>
+  <button id="restartAll">全部起動し直す</button>
+  <button class="danger" id="stopAll">全部止める</button>
+  <a id="dash" class="hidden" target="_blank" rel="noopener"><button>ダッシュボードを開く</button></a>
+  <button class="danger" id="quit">終了</button>
+</header>
+
+<main>
+  <section id="tab-run">
+    <div class="procs" id="procs"></div>
+    <div class="logbar">
+      <span>出力</span>
+      <select id="logFilter"><option value="">すべて</option></select>
+      <label class="chk"><input type="checkbox" id="follow" checked> 最新を追う</label>
+      <span class="spacer"></span>
+      <button id="clearLog">表示を消す</button>
+    </div>
+    <div id="log"></div>
+  </section>
+
+  <section id="tab-settings" class="hidden">
+    <div class="welcome hidden" id="welcome">
+      はじめに、AIの「APIキー」と「モデル」を入れて、下の「保存」を押してください。
+      そのあと右上の「全部起動」で動き出します。AIにつながなくても「つながない(お試し)」で動きを確かめられます。
+    </div>
+    <div id="form"></div>
+    <fieldset>
+      <legend>起動するもの</legend>
+      <div id="builtins"></div>
+      <p class="note">プラグイン: Python のプラグインは <code>python plugins\my_plugin.py --hub {hub}</code> のように書きます
+        (<code>python</code> はランチャーと同じ Python、<code>{hub}</code> は神経のアドレスになります)。空白を含むパスは "..." でくくります。</p>
+      <div id="plugins"></div>
+      <button id="addPlugin">プラグインを足す</button>
+      <div style="height:10px"></div>
+    </fieldset>
+    <fieldset>
+      <legend>ランチャー</legend>
+      <div class="row"><label for="autostart">開いたらすぐ起動する</label>
+        <div><input type="checkbox" id="autostart"></div>
+        <div class="help">ランチャーを開いたとき、「全部起動」を押さなくても起動します</div></div>
+      <div class="row"><label for="openDash">ダッシュボードも開く</label>
+        <div><input type="checkbox" id="openDash"></div>
+        <div class="help">神経が起動したら、ダッシュボード(会話の画面)をブラウザで開きます</div></div>
+      <div class="row"><label for="logDir">出力を残すフォルダ</label>
+        <input type="text" id="logDir" placeholder="logs">
+        <div class="help">空なら残しません</div></div>
+    </fieldset>
+    <p class="note" id="files"></p>
+    <div class="savebar">
+      <button class="primary" id="save">保存</button>
+      <span id="msg"></span>
+    </div>
+  </section>
+</main>
+
+<script>
+const H = { "Content-Type": "application/json", "X-Guide-Launch": "1" };
+const $ = (id) => document.getElementById(id);
+const STATE_TEXT = { running: "動いています", waiting: "起動し直し待ち", failed: "落ちました", stopped: "止まっています" };
+let seq = 0, settings = null, secretsEdit = {}, procNames = new Set();
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, "");
+    else if (v !== false && v != null) e.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) e.append(k);
+  return e;
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: H, body: JSON.stringify(body || {}) });
+  return r.json().catch(() => ({ ok: false, error: "応答が読めません" }));
+}
+
+// ---- タブ ----
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+function showTab(name) {
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+  $("tab-run").classList.toggle("hidden", name !== "run");
+  $("tab-settings").classList.toggle("hidden", name !== "settings");
+}
+
+// ---- 動かす ----
+$("startAll").onclick = () => post("/api/start");
+$("stopAll").onclick = () => post("/api/stop");
+$("restartAll").onclick = () => post("/api/restart");
+$("quit").onclick = async () => {
+  if (!confirm("全部止めて、ランチャーを終わります。よいですか?")) return;
+  await post("/api/quit");
+  document.body.innerHTML = "<main><h2>ランチャーを終わりました</h2><p>このタブは閉じてかまいません。</p></main>";
+};
+$("clearLog").onclick = () => { $("log").textContent = ""; };
+$("logFilter").onchange = () => {
+  const f = $("logFilter").value;
+  for (const line of $("log").children) line.classList.toggle("hidden", !!f && line.dataset.name !== f);
+};
+
+function renderProcs(procs) {
+  const box = $("procs");
+  box.textContent = "";
+  for (const p of procs) {
+    const st = p.active ? p.state : (p.state === "failed" ? "failed" : "stopped");
+    let text = STATE_TEXT[st] || st;
+    if (st === "failed" && p.last_code != null) text += `(終了コード ${p.last_code})`;
+    if (p.restarts) text += ` ・起動し直し ${p.restarts} 回`;
+    if (!p.enabled) text += " ・使わない設定";
+    box.append(el("div", { class: "proc" + (p.enabled ? "" : " off") },
+      el("div", { class: "top" }, el("span", { class: "dot " + st }), el("span", { class: "name" }, p.label),
+        el("span", { class: "note" }, p.name)),
+      el("div", { class: "st" }, text),
+      el("div", { class: "btns" },
+        el("button", { onclick: () => post(`/api/start/${encodeURIComponent(p.name)}`), disabled: p.active }, "起動"),
+        el("button", { onclick: () => post(`/api/restart/${encodeURIComponent(p.name)}`), disabled: !p.active }, "起動し直す"),
+        el("button", { class: "danger", onclick: () => post(`/api/stop/${encodeURIComponent(p.name)}`), disabled: !p.active }, "止める"))));
+    if (!procNames.has(p.name)) {
+      procNames.add(p.name);
+      $("logFilter").append(el("option", { value: p.name }, p.name));
+    }
+  }
+}
+
+function addLogs(logs) {
+  const box = $("log"), f = $("logFilter").value;
+  for (const l of logs) {
+    const line = el("div", { "data-name": l.name, class: f && l.name !== f ? "hidden" : "" },
+      el("span", { class: l.name === "launch" ? "l" : "n" }, l.name), " | " + l.text);
+    box.append(line);
+  }
+  while (box.children.length > 3000) box.firstChild.remove();
+  if (logs.length && $("follow").checked) box.scrollTop = box.scrollHeight;
+}
+
+async function poll() {
+  try {
+    const r = await fetch(`/api/state?since=${seq}`);
+    if (r.status === 403) { document.body.innerHTML = "<main><p>鍵が切れました。ランチャーの窓に出ているアドレスから開き直してください。</p></main>"; return; }
+    const s = await r.json();
+    if (s.seq < seq) { $("log").textContent = ""; }
+    seq = s.seq;
+    renderProcs(s.processes);
+    addLogs(s.logs);
+    const dash = $("dash");
+    dash.classList.toggle("hidden", !s.dashboard);
+    if (s.dashboard) dash.href = s.dashboard;
+  } catch (e) { /* ランチャーが終わった */ }
+  setTimeout(poll, 1000);
+}
+
+// ---- 設定 ----
+function fieldRow(f) {
+  const id = "f_" + f.key;
+  let input;
+  if (f.kind === "select") {
+    input = el("select", { id }, f.options.map(([v, label]) => el("option", { value: v }, label)));
+    input.value = f.value || "";
+    if (input.value !== (f.value || "")) { input.append(el("option", { value: f.value }, f.value)); input.value = f.value; }
+  } else if (f.kind === "check") {
+    input = el("input", { type: "checkbox", id });
+    input.checked = ["1", "true", "yes"].includes((f.value || "").toLowerCase());
+  } else if (f.kind === "secret") {
+    const box = el("input", { type: "password", id, placeholder: f.set ? "設定済み(変えるときだけ入力)" : (f.placeholder || ""), autocomplete: "off" });
+    box.addEventListener("input", () => { secretsEdit[f.key] = box.value; checkWarn(); });
+    const kids = [box];
+    if (f.key === "GUIDE_TOKEN") kids.push(el("button", { onclick: (e) => {
+      e.preventDefault();
+      const a = new Uint8Array(18); crypto.getRandomValues(a);
+      box.value = btoa(String.fromCharCode(...a)).replace(/[+/=]/g, "");
+      box.type = "text"; secretsEdit[f.key] = box.value; checkWarn();
+    } }, "作る"));
+    kids.push(el("button", { onclick: (e) => { e.preventDefault(); box.type = box.type === "password" ? "text" : "password"; } }, "見せる"));
+    if (f.set) kids.push(el("button", { class: "danger", onclick: (e) => {
+      e.preventDefault(); box.value = ""; box.placeholder = "保存すると消えます"; secretsEdit[f.key] = null; checkWarn();
+    } }, "消す"));
+    input = el("div", { class: "inline" }, kids);
+  } else {
+    input = el("input", { type: "text", id, placeholder: f.placeholder || "", value: f.value || "" });
+  }
+  const row = el("div", { class: "row" }, el("label", { for: id }, f.label), input);
+  if (f.help) row.append(el("div", { class: "help" }, f.help));
+  if (f.overridden) row.append(el("div", { class: "warn" }, "Windows の環境変数で設定されているので、そちらが使われます"));
+  if (f.key === "GUIDE_TOKEN") row.append(el("div", { class: "warn hidden", id: "tokenWarn" },
+    "ほかの機器からつなぐときは、合言葉を決めてください(決めないと同じネットワークの誰でも使えてしまいます)"));
+  return row;
+}
+
+function checkWarn() {
+  const w = $("tokenWarn"); if (!w || !settings) return;
+  const host = $("f_GUIDE_HOST")?.value;
+  const tok = settings.fields.find((f) => f.key === "GUIDE_TOKEN");
+  const has = secretsEdit.GUIDE_TOKEN === undefined ? tok.set : !!secretsEdit.GUIDE_TOKEN;
+  w.classList.toggle("hidden", !(host === "0.0.0.0" && !has));
+}
+
+function pluginRow(p) {
+  const row = el("div", { class: "plug" },
+    el("input", { type: "text", placeholder: "名前(英数字)", value: p.name || "", "data-k": "name" }),
+    el("input", { type: "text", placeholder: "python plugins\\my_plugin.py --hub {hub}", value: p.command || "", "data-k": "command" }),
+    el("label", { class: "chk" }, el("input", { type: "checkbox", "data-k": "enabled", checked: p.enabled !== false }), "使う"),
+    el("label", { class: "chk" }, el("input", { type: "checkbox", "data-k": "restart", checked: p.restart !== false }), "落ちたら起動し直す"),
+    el("button", { class: "danger", onclick: (e) => { e.preventDefault(); row.remove(); } }, "外す"));
+  row.dataset.orig = p.name || "";
+  return row;
+}
+
+async function loadSettings() {
+  const s = await (await fetch("/api/settings")).json();
+  if (!s.ok) { setMsg(s.error, false); showTab("settings"); return; }
+  settings = s; secretsEdit = {};
+  const form = $("form"); form.textContent = "";
+  const groups = {};
+  for (const f of s.fields) {
+    const g = groups[f.group] || (groups[f.group] = { main: [], adv: [] });
+    (f.advanced ? g.adv : g.main).push(fieldRow(f));
+  }
+  for (const [name, g] of Object.entries(groups)) {
+    const fs = el("fieldset", {}, el("legend", {}, name), g.main);
+    if (g.adv.length) fs.append(el("details", {}, el("summary", {}, "詳しい設定"), g.adv));
+    form.append(fs);
+  }
+  $("f_GUIDE_HOST")?.addEventListener("change", checkWarn);
+  checkWarn();
+  const b = $("builtins"); b.textContent = "";
+  const pl = $("plugins"); pl.textContent = "";
+  for (const p of s.processes) {
+    if (p.run) {
+      const row = el("div", { class: "row" },
+        el("label", {}, p.label),
+        el("div", { class: "inline" },
+          el("label", { class: "chk" }, el("input", { type: "checkbox", "data-run": p.run, "data-name": p.name, checked: p.enabled }), "使う"),
+          el("label", { class: "chk" }, el("input", { type: "checkbox", "data-restart": p.name, checked: p.restart }), "落ちたら起動し直す")));
+      if (p.run === "guide-nerve") row.append(el("div", { class: "help" }, "別のPCの神経を使うときは外して、「つなぎ方」の詳しい設定にアドレスを入れます"));
+      if (p.run === "guide-eye-screen" && !s.windows) row.append(el("div", { class: "help" }, "Windows で動かします"));
+      b.append(row);
+    } else {
+      pl.append(pluginRow(p));
+    }
+  }
+  $("autostart").checked = s.autostart;
+  $("openDash").checked = s.open_dashboard;
+  $("logDir").value = s.log_dir;
+  $("files").textContent = `保存先: ${s.env_file} と ${s.config_file}`;
+}
+$("addPlugin").onclick = (e) => { e.preventDefault(); $("plugins").append(pluginRow({ enabled: true, restart: true })); };
+
+function setMsg(text, ok) { const m = $("msg"); m.textContent = text; m.className = ok ? "ok" : "bad"; }
+
+$("save").onclick = async () => {
+  const env = {};
+  for (const f of settings.fields) {
+    const input = $("f_" + f.key);
+    if (f.kind === "secret") { if (f.key in secretsEdit) env[f.key] = secretsEdit[f.key]; continue; }
+    const v = f.kind === "check" ? (input.checked ? "1" : "") : input.value;
+    if (v !== (f.value || "")) env[f.key] = v;
+  }
+  const processes = [];
+  document.querySelectorAll("#builtins input[data-run]").forEach((c) => {
+    const r = document.querySelector(`#builtins input[data-restart="${c.dataset.name}"]`);
+    processes.push({ name: c.dataset.name, run: c.dataset.run, enabled: c.checked, restart: r.checked });
+  });
+  document.querySelectorAll("#plugins .plug").forEach((row) => {
+    const g = (k) => row.querySelector(`[data-k="${k}"]`);
+    processes.push({ name: g("name").value.trim(), command: g("command").value, enabled: g("enabled").checked, restart: g("restart").checked });
+  });
+  const r = await post("/api/settings", { env, processes, autostart: $("autostart").checked,
+    open_dashboard: $("openDash").checked, log_dir: $("logDir").value });
+  if (r.ok) {
+    setMsg("保存しました。動いているものは「起動し直す」と新しい設定になります", true);
+    await loadSettings();
+  } else setMsg(r.error || "保存できませんでした", false);
+};
+
+(async () => {
+  await loadSettings();
+  if (settings && !settings.fields.some((f) => f.key === "GUIDE_HEAD" && f.value)) {
+    $("welcome").classList.remove("hidden");
+    showTab("settings");
+  }
+  poll();
+})();
+</script>
+</body>
+</html>

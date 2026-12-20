@@ -1,0 +1,50 @@
+# guide-launch(guide.cmd)で起動するものの一覧。
+# ふだんはランチャーの画面の「設定」から保存すれば、このファイル(guide-launch.toml)ができます。
+# 手で書くなら、このファイルを guide-launch.toml にコピーして、使うものを書き換えてください。
+# (画面から保存すると、ここにある注釈は消えます)
+# guide-launch.toml が無いときは、神経と画面の目(Windowsのとき)と、
+# .env に GUIDE_MINECRAFT_LOG があれば Minecraft のログの目を起動します。
+#
+# APIキーや合言葉(GUIDE_TOKEN)はここではなく .env に書きます。.env はランチャーが読んで、
+# 起動するもの全部に渡します。
+#
+# 書ける置き換え: {hub} = 神経のアドレス(GUIDE_HUB_URL。無ければ同じPCの神経)、{python} = このPython
+
+# 神経が起動したらダッシュボードをブラウザで開く
+open_dashboard = true
+
+# ランチャーを開いたらすぐ起動する(false なら画面の「全部起動」を押すまで待つ)
+# autostart = true
+
+# 書くと、それぞれの出力をこのフォルダの <name>.log にも残す
+# log_dir = "logs"
+
+# 神経の応答を待つ秒数。過ぎたらほかを先に起動する
+# wait_nerve_sec = 30
+
+# ---- 神経 ----
+# 別のPC(自宅サーバや Docker)の神経につなぐなら enabled = false にして、
+# .env に GUIDE_HUB_URL=ws://192.168.1.10:8765 と GUIDE_TOKEN を書きます。
+[[process]]
+run = "guide-nerve"
+# env = { GUIDE_DEBUG = "1" }   # このものだけに渡す環境変数
+
+# ---- 画面の目 ----
+[[process]]
+run = "guide-eye-screen"
+
+# ---- Minecraft のログの目 ----
+[[process]]
+run = "guide-eye-minecraft"
+enabled = false
+# args = ["--log", 'C:\Users\you\curseforge\minecraft\Instances\MyPack\logs\latest.log']
+
+# ---- プラグイン ----
+# command の先頭の python は、ランチャーと同じ Python(uv の環境)になります。
+# Python 以外のプラグインも、実行ファイルのパスを書けば起動できます。
+[[process]]
+name = "dice"
+command = ["python", "examples/plugins/dice.py", "--hub", "{hub}"]
+enabled = false
+# restart = false   # 落ちても起動し直さない(既定は間隔を伸ばしながら起動し直す)
+# cwd = 'C:\path\to\plugin'
