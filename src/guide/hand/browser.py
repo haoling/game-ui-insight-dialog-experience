@@ -205,8 +205,26 @@ async def find_canvas(page: Page) -> GameCanvas | None:
     return best
 
 
-async def probe(page: Page) -> dict[str, Any]:
+async def wait_for_canvas(
+    page: Page, *, timeout: float = 15.0, interval: float = 0.5
+) -> GameCanvas | None:
+    """ゲーム画面が見つかるまで探し直す。
+
+    つないだ直後は、別ドメインの iframe(DMM のゲーム本体など)がまだ Playwright に
+    見えていないことがあるので、すぐには諦めない。
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while True:
+        game = await find_canvas(page)
+        if game is not None or loop.time() >= deadline:
+            return game
+        await asyncio.sleep(interval)
+
+
+async def probe(page: Page, *, timeout: float = 15.0) -> dict[str, Any]:
     """ゲーム画面がどこにあって何で描かれているかを調べる(認証の値は出さない)。"""
+    game = await wait_for_canvas(page, timeout=timeout)
     frames: list[dict[str, Any]] = []
     for frame in page.frames:
         entry: dict[str, Any] = {"url": strip_url(frame.url), "name": frame.name}
@@ -221,7 +239,6 @@ async def probe(page: Page) -> dict[str, Any]:
         "frames": frames,
         "game": None,
     }
-    game = await find_canvas(page)
     if game is not None:
         result["game"] = {
             "frame": strip_url(game.frame.url),

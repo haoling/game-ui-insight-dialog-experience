@@ -27,6 +27,7 @@ from guide.hand.browser import (
     pick_page,
     probe,
     strip_url,
+    wait_for_canvas,
 )
 
 
@@ -225,3 +226,22 @@ async def test_recorder_keeps_user_clicks(page: Page, tmp_path: Path) -> None:
     meta = json.loads((tmp_path / "meta.json").read_text())
     assert "secret" not in json.dumps(meta)
     assert meta["engines"] == ["PixiJS 7.4.2"]
+
+
+async def test_wait_for_canvas_retries_until_the_game_appears(page: Page) -> None:
+    # 遅れて差し込まれる iframe(つないだ直後にまだ見えていないゲーム本体の代わり)
+    await page.evaluate("document.getElementById('game_frame').remove()")
+    assert await wait_for_canvas(page, timeout=0.3, interval=0.1) is None
+    port = page.url.split(":")[2].split("/")[0]
+    await page.evaluate(
+        """(port) => setTimeout(() => {
+            const f = document.createElement('iframe');
+            f.src = `http://localhost:${port}/game.html`;
+            f.style.cssText = 'display:block;border:0;width:700px;height:400px';
+            document.body.appendChild(f);
+        }, 500)""",
+        port,
+    )
+    game = await wait_for_canvas(page, timeout=10, interval=0.1)
+    assert game is not None
+    assert strip_url(game.frame.url).endswith("/game.html")

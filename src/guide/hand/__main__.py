@@ -52,6 +52,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--open", dest="open_url", default=None)
     p.add_argument("--background", action="store_true")
     p.add_argument("--timeout", type=float, default=120.0, help="接続を待つ秒数")
+    p.add_argument(
+        "--find-timeout", type=float, default=15.0, help="ゲーム画面が見えるまで待つ秒数"
+    )
     p.add_argument("-v", "--verbose", action="store_true")
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -84,10 +87,10 @@ async def _run(args: argparse.Namespace) -> int:
         ClickRecorder,
         all_pages,
         connect,
-        find_canvas,
         pick_page,
         probe,
         strip_url,
+        wait_for_canvas,
     )
 
     async with async_playwright() as pw:
@@ -112,12 +115,16 @@ async def _run(args: argparse.Namespace) -> int:
                 await page.wait_for_load_state("load")
 
             if args.command == "probe":
-                print(json.dumps(await probe(page), ensure_ascii=False, indent=2))
+                result = await probe(page, timeout=args.find_timeout)
+                print(json.dumps(result, ensure_ascii=False, indent=2))
                 return 0
 
-            game = await find_canvas(page)
+            game = await wait_for_canvas(page, timeout=args.find_timeout)
             if game is None:
-                print("ゲーム画面(大きな canvas)が見つかりません。probe で確かめてください")
+                print(
+                    f"{args.find_timeout:.0f}秒待ってもゲーム画面(大きな canvas)が見つかりません。"
+                    "probe で確かめてください"
+                )
                 return 3
             print(f"ゲーム画面: {strip_url(game.frame.url)} canvas#{game.index} {game.box}")
 
