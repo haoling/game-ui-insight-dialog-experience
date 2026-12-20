@@ -263,7 +263,7 @@ uv run guide-hand shot --out game.jpg         # ゲーム画面だけを撮る
 uv run guide-hand click 0.5 0.5 --out a.jpg   # 真ん中を押して、1秒後の画面を保存
 uv run guide-hand watch --every 2 --count 15  # 描画が続いているか(タブを裏にして試す)
 uv run guide-hand record --out routine        # 本人が押すたびに、場所と前後の画面を残す
-uv run guide-hand run "ログインボーナスを受け取る" --dry-run              # AIが1手目を決めるだけ
+uv run guide-hand run "ログインボーナスを受け取る" --dry-run              # AIが指示して本人が押す
 uv run guide-hand run "ログインボーナスを受け取る" --examples routine     # AIが押して進める
 ```
 
@@ -276,6 +276,7 @@ uv run guide-hand run "ログインボーナスを受け取る" --examples routi
   - **考える係**(`GUIDE_HAND_MODEL`、空なら `GUIDE_OBSERVER_MODEL`): マス目(横 A〜、縦 1〜)を重ねた画面を見て、押す物を言葉とマス(例「M8 の『掘り出し物』アイコン」)で答えます。座標は書かせないので、モデルごとの座標の流儀に左右されません
   - **場所の係**(`GUIDE_HAND_GROUNDER_MODEL`、任意): 押す物の言葉から正確な座標を書きます。場所の特定に強くしたモデル(推奨 `bytedance/ui-tars-1.5-7b`、ほかに Qwen3-VL / Qwen2.5-VL)は流儀をモデル名から自動で選びます。表に無いモデルは `GUIDE_HAND_GROUNDER_COORDS`(`pixel` / `ratio` / `thousand`)で選びます。考える係のマスから離れた場所を答えたら押さずに差し戻します。置かなければマスの真ん中を押します
   - 接続先とキーは頭と同じです
+  - `--dry-run` では AI は押さず、「M8 の『掘り出し物』を押してください」と指示します。本人が押すと次の手に進み、本人が押した場所と AI の狙いのずれ(画素)も記録します(場所の係の採点に使えます)
   - 止まるのは、目的を果たした / 続けられない / 課金・購入・ガチャなど取り消せない画面(押さずに止まる) / 押しても画面が変わらない(場所の係が見つけられないを含む)ことが3回続いた / `--max-steps`(既定40手)か `--max-cost`(既定 $0.30)に達した とき。Ctrl+C か Enter でいつでも止まります
   - 1手ごとの画面・判断・実費・かかった時間を `runs/<日時>/steps.jsonl` と画像に残します(モデル選びの材料)
 - 多くのオンラインゲームは規約で自動操作を禁じています。試すゲームの規約は自分で確かめてください

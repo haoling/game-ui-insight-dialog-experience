@@ -12,7 +12,7 @@
     uv run guide-hand click 0.5 0.5          # ゲーム画面の真ん中を押す(割合で指定)
     uv run guide-hand watch --every 2 --count 15   # 2秒おきに撮って、描画が止まっていないか見る
     uv run guide-hand record --out routine   # 本人が押すたびに、場所と前後の画面を残す
-    uv run guide-hand run "ログインボーナスを受け取る" --dry-run   # AIが1手目を決めるだけ(押さない)
+    uv run guide-hand run "ログインボーナスを受け取る" --dry-run   # AIが「〜を押して」と指示し本人が押す
     uv run guide-hand run "ログインボーナスを受け取る" --examples routine   # AIが押して進める
 
 設定(引数か環境変数。起動したフォルダの .env も読む):
@@ -96,7 +96,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--max-steps", type=int, default=40)
     run.add_argument("--max-cost", type=float, default=0.30, help="実費の上限(ドル)")
-    run.add_argument("--dry-run", action="store_true", help="1手目を決めるだけで押さない")
+    run.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="AIは押さず「〜を押して」と指示する。本人が押したら次の手へ(押した場所も記録)",
+    )
     run.add_argument("--log-dir", type=Path, default=Path("runs"), help="1回ごとの記録の置き場")
     run.add_argument("--model", default=None, help="GUIDE_HAND_MODEL の代わり")
     run.add_argument("--grounder", default=None, help="GUIDE_HAND_GROUNDER_MODEL の代わり")
@@ -254,6 +258,9 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
             if step.get("x") is not None:
                 where += f" → ({step['x']:.3f}, {step['y']:.3f})"
             ground: dict[str, Any] = step.get("ground") or {}
+            mine: dict[str, Any] = step.get("human") or {}
+            if mine:
+                where += f"  本人: {mine['cell']}(AIの狙いから {mine['off_px']}px)"
             if ground and step.get("x") is None:
                 where += f" → 場所の係: 押さない({ground.get('off') or '見つからない'})"
         cost = f" ${step['cost']:.4f}" if isinstance(step.get("cost"), int | float) else ""
@@ -261,6 +268,16 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
             f"  {step['step']:3d}手目: [{step['screen']}] {step['action']}{where}"
             f"  … {step['reason']}  ({step['ms']}ms{cost})"
         )
+
+    human = None
+    if args.dry_run:
+        from guide.hand.browser import ClickWatcher
+
+        human = ClickWatcher(game)
+        await human.start()
+
+    def instruct(text: str) -> None:
+        print(f"  👉 {text}")
 
     operator = Operator(
         screen=game,
@@ -270,6 +287,8 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
         examples=examples,
         limits=Limits(max_steps=args.max_steps, max_cost=args.max_cost),
         dry_run=args.dry_run,
+        human=human,
+        on_instruct=instruct,
         log_dir=log_dir,
         on_step=show,
     )

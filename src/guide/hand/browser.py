@@ -306,6 +306,45 @@ def last_step(path: Path) -> int:
     return last
 
 
+class ClickWatcher:
+    """本人がゲーム画面を押すのを待つ(操作係の試しで、AIの指示どおりに押してもらう)。"""
+
+    def __init__(self, game: GameCanvas) -> None:
+        self.game = game
+        self._clicks: asyncio.Queue[tuple[float, float]] = asyncio.Queue()
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    async def start(self) -> None:
+        context: BrowserContext = self.game.page.context
+        await context.expose_binding(BINDING, self._on_click)  # pyright: ignore[reportUnknownMemberType]
+        await self.game.frame.evaluate(_LISTEN_JS, [self.game.index, BINDING])
+        self.game.page.on("framenavigated", self._on_navigated)
+
+    def _on_navigated(self, frame: Frame) -> None:
+        if frame is self.game.frame:
+            task = asyncio.ensure_future(self._listen_later())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    async def _listen_later(self) -> None:
+        with contextlib.suppress(Exception):
+            await self.game.frame.wait_for_load_state()
+            await self.game.frame.evaluate(_LISTEN_JS, [self.game.index, BINDING])
+
+    def _on_click(self, _source: Any, data: dict[str, Any]) -> None:
+        self._clicks.put_nowait((float(data["x"]), float(data["y"])))
+
+    def clear(self) -> None:
+        while not self._clicks.empty():
+            self._clicks.get_nowait()
+
+    async def wait_click(self, timeout: float) -> tuple[float, float] | None:
+        try:
+            return await asyncio.wait_for(self._clicks.get(), timeout)
+        except TimeoutError:
+            return None
+
+
 class ClickRecorder:
     """本人がゲーム画面を押すたびに、押した場所(割合)と前後の画面を残す。「見せて覚える」の素。
 

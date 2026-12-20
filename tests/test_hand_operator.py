@@ -325,3 +325,54 @@ async def test_grounder_not_found_goes_back_to_planner() -> None:
     assert outcome.status == "stop"
     assert screen.clicks == []
     assert "見つけられなかった" in asker.calls[1][0][1]["content"]
+
+
+@dataclass
+class FakeHuman:
+    """指示を受けて、決めておいた場所を押す本人。"""
+
+    screen: FakeScreen
+    presses: list[tuple[float, float] | None]
+    told: list[str] = field(default_factory=list[str])
+
+    def clear(self) -> None:
+        pass
+
+    async def wait_click(self, timeout: float) -> tuple[float, float] | None:
+        press = self.presses.pop(0) if self.presses else None
+        if press is not None:
+            await self.screen.click(*press)
+        return press
+
+
+async def test_dry_run_asks_the_player_and_keeps_going(tmp_path: Path) -> None:
+    screen = game()
+    human = FakeHuman(screen, [(0.5, 0.5), (0.05, 0.05)])
+    asker = ScriptedAsker([tap("H5", target="ボーナス"), tap("H5"), end("done")])
+    op = operator(
+        screen,
+        asker,
+        dry_run=True,
+        human=human,
+        on_instruct=human.told.append,
+        log_dir=tmp_path / "r",
+    )
+    outcome = await op.run()
+    assert outcome.status == "done"
+    assert outcome.steps == 3
+    assert "H5 の ボーナス を押してください" in human.told[0]
+    lines = [
+        json.loads(x)
+        for x in (tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert lines[0]["human"] == {"x": 0.5, "y": 0.5, "cell": "I5", "match": False, "off_px": 10}
+    assert lines[1]["human"]["cell"] == "A1"
+    # 本人がAIと違う場所を押しても、画面が変わったかどうかで続ける
+    assert "画面が変わった" in asker.calls[1][0][1]["content"]
+
+
+async def test_dry_run_stops_when_the_player_does_not_press() -> None:
+    screen = game()
+    human = FakeHuman(screen, [])
+    outcome = await operator(screen, ScriptedAsker([tap("H5")]), dry_run=True, human=human).run()
+    assert outcome.status == "stop"

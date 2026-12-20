@@ -254,6 +254,18 @@ async def test_recorder_keeps_user_clicks(page: Page, tmp_path: Path) -> None:
     assert meta["engines"] == ["PixiJS 7.4.2"]
 
 
+async def test_click_watcher_waits_for_the_player(page: Page) -> None:
+    from guide.hand.browser import ClickWatcher
+
+    game = await find_canvas(page)
+    assert game is not None
+    watcher = ClickWatcher(game)
+    await watcher.start()
+    assert await watcher.wait_click(0.2) is None
+    await page.mouse.click(*(await game.refresh()).box.point(0.75, 0.25))
+    assert await watcher.wait_click(2) == (0.75, 0.25)
+
+
 async def test_wait_for_canvas_retries_until_the_game_appears(page: Page) -> None:
     # 遅れて差し込まれる iframe(つないだ直後にまだ見えていないゲーム本体の代わり)
     await page.evaluate("document.getElementById('game_frame').remove()")

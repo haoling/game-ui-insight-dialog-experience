@@ -25,6 +25,7 @@ import base64
 import io
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -92,6 +93,14 @@ class Screen(Protocol):
     async def shot(self, *, quality: int = 85) -> bytes: ...
 
     async def click(self, nx: float, ny: float) -> tuple[float, float]: ...
+
+
+class Human(Protocol):
+    """試しのとき、AIの指示どおりに本人が押すのを待つ(ClickWatcher が満たす)。"""
+
+    def clear(self) -> None: ...
+
+    async def wait_click(self, timeout: float) -> tuple[float, float] | None: ...
 
 
 class Asker(Protocol):
@@ -274,6 +283,8 @@ class Limits:
     """押しても画面が変わらない(場所の係が見つけられないも含む)ことがこの回数続いたら止まる。"""
     changed: float = 0.01
     """これより違えば「画面が変わった」とみなす。"""
+    human_timeout: float = 180.0
+    """試しで本人が押すのを待つ秒数。"""
     settle_timeout: float = 6.0
     settle_min: float = 0.8
 
@@ -304,6 +315,9 @@ class Operator:
     examples: list[Example] = field(default_factory=list[Example])
     limits: Limits = field(default_factory=Limits)
     dry_run: bool = False
+    """押さない。human があれば本人に押してもらって続ける。無ければ1手目で止まる。"""
+    human: Human | None = None
+    on_instruct: Callable[[str], None] | None = None
     log_dir: Path | None = None
     on_step: Callable[[dict[str, Any]], None] | None = None
     sleep: Callable[[float], Any] = asyncio.sleep
@@ -323,7 +337,8 @@ class Operator:
             )
 
         image = await self.screen.shot()
-        grid = Grid.for_size(*_size(image))
+        width, height = _size(image)
+        grid = Grid.for_size(width, height)
         for n in range(1, self.limits.max_steps + 1):
             if cost >= self.limits.max_cost:
                 return finish("max_cost", f"実費の上限(${self.limits.max_cost})に達した", n - 1)
@@ -407,10 +422,33 @@ class Operator:
                         return finish("stuck", f"押せない・変わらないことが{unchanged}回続いた", n)
                     continue
             record["x"], record["y"] = round(point[0], 4), round(point[1], 4)
-            self._log(n, image, record)
             if self.dry_run:
-                return finish("dry_run", "試し(--dry-run)なので1手目で止めた", n)
-            await self.screen.click(*point)
+                if self.human is None:
+                    self._log(n, image, record)
+                    return finish("dry_run", "試し(--dry-run)なので1手目で止めた", n)
+                self.human.clear()
+                if self.on_instruct is not None:
+                    self.on_instruct(
+                        f"[{decision.screen}] {label} の {decision.target} を押してください"
+                        f"(理由: {decision.reason})"
+                    )
+                got = await self.human.wait_click(self.limits.human_timeout)
+                if got is None:
+                    self._log(n, image, record)
+                    return finish("stop", "本人が押すのを待ちきれなかった", n)
+                record["human"] = {
+                    "x": round(got[0], 4),
+                    "y": round(got[1], 4),
+                    "cell": grid.label_at(*got),
+                    "match": grid.near(decision.cell, *got, margin=0),
+                    "off_px": round(
+                        math.hypot((got[0] - point[0]) * width, (got[1] - point[1]) * height)
+                    ),
+                }
+                self._log(n, image, record)
+            else:
+                self._log(n, image, record)
+                await self.screen.click(*point)
             after = await self._settle(thumb)
             changed = difference(thumbnail(after), thumb) >= self.limits.changed
             unchanged = 0 if changed else unchanged + 1
