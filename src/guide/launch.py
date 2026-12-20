@@ -57,6 +57,7 @@ BUILTINS: dict[str, str] = {
     "guide-nerve": "神経(ハブ)",
     "guide-eye-screen": "画面の目",
     "guide-eye-minecraft": "Minecraft のログの目",
+    "guide-mouth": "声の読み上げ(VOICEVOX)",
 }
 
 
@@ -214,6 +215,10 @@ def default_config_data(environ: Mapping[str, str], *, windows: bool) -> dict[st
             {"run": "guide-nerve"},
             {"run": "guide-eye-screen", "enabled": windows},
             {"run": "guide-eye-minecraft", "enabled": bool(environ.get("GUIDE_MINECRAFT_LOG"))},
+            {
+                "run": "guide-mouth",
+                "enabled": bool(environ.get("GUIDE_TTS_SPEAKER") or environ.get("GUIDE_TTS_URL")),
+            },
         ],
     }
 

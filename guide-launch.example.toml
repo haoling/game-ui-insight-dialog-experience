@@ -39,6 +39,14 @@ run = "guide-eye-minecraft"
 enabled = false
 # args = ["--log", 'C:\Users\you\curseforge\minecraft\Instances\MyPack\logs\latest.log']
 
+# ---- 声の読み上げ ----
+# VOICEVOX(か AivisSpeech などの互換エンジン)を起動しておくと、頭の返事を読み上げます。
+# 声の番号などは .env の GUIDE_TTS_SPEAKER / GUIDE_TTS_SPEED / GUIDE_TTS_VOLUME / GUIDE_TTS_URL で。
+[[process]]
+run = "guide-mouth"
+enabled = false
+# args = ["--speaker", "3", "--speed", "1.1"]
+
 # ---- プラグイン ----
 # command の先頭の python は、ランチャーと同じ Python(uv の環境)になります。
 # Python 以外のプラグインも、実行ファイルのパスを書けば起動できます。

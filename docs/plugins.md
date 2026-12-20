@@ -137,6 +137,7 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
 - `tts.stop` が届いたら(プレイヤーが話し始めた)読み上げを止め、`interrupted: true` で `tts.done` を返します
 - `state.changed` には状態ストアの変わった部分が届きます(アバターの表情などに使えます)
 - 口が2つ以上つながっているときは、最後に名乗った1つだけがしゃべります(声が重ならないように)。名乗らずに `/ws/mouth` につないだものは、名乗った口が無いときの口になります
+- 同梱の口 `guide-mouth`(VOICEVOX 互換エンジンで読み上げてPCで鳴らす、[src/guide/mouth/main.py](../src/guide/mouth/main.py))が実例です
 
 ## 返事の表示(say)
 

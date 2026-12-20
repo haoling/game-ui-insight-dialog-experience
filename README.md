@@ -138,6 +138,30 @@ uv run guide-eye-minecraft --log "C:\Users\you\curseforge\minecraft\Instances\<�
 
 届いた `game.log` はすべて状態ストアのSQLite(`game_events` テーブル)に入り、`/api/game-events` で新しい順に読めます。頭に渡すもの(上の表)は、能動発話のクールダウン(20秒)を通ってから頭が話すかどうかを決めます。
 
+## 返事を声で読み上げる(口)
+
+[VOICEVOX](https://voicevox.hiroshiba.jp/) を起動しておくと、頭の返事をゲームPCのスピーカーで読み上げます。VOICEVOX 互換のエンジン(AivisSpeech、COEIROINK v1 など)でもかまいません。追加で入れるものはありません(Windows は標準の winsound、mac は afplay、Linux は paplay / aplay / ffplay で鳴らします)。
+
+```sh
+uv run guide-mouth --list-speakers          # 声の番号を一覧する
+uv run guide-mouth --say "テストなのだ"       # 神経につながず、その文だけ読む
+uv run guide-mouth --speaker 3              # 神経につないで、返事を読み上げる
+```
+
+ランチャーなら、設定の「声」で声の番号を入れて、「声の読み上げ(VOICEVOX)」を起動にします。
+
+| 変数 | 既定 | 内容 |
+| --- | --- | --- |
+| `GUIDE_TTS_SPEAKER` | `3`(VOICEVOX のずんだもん) | 声の番号(`--speaker`) |
+| `GUIDE_TTS_SPEED` / `GUIDE_TTS_PITCH` / `GUIDE_TTS_INTONATION` / `GUIDE_TTS_VOLUME` | `1.0` / `0.0` / `1.0` / `1.0` | 速さ・高さ・抑揚・大きさ |
+| `GUIDE_TTS_URL` | `http://127.0.0.1:50021` | エンジンのアドレス(AivisSpeech は `http://127.0.0.1:10101`) |
+
+- 文ごとに声を作り、1文目を鳴らしているあいだに次の文を作るので、長い返事でも鳴り始めは早めです
+- URL・絵文字・Markdown の記号は読みません
+- プレイヤーが話し始めたら(`tts.stop`)途中で止めます
+- エンジンにつながらないときは読み上げを飛ばし、文字の返事だけになります(会話は止まりません)
+- 神経が別のPCにあっても、口はスピーカーのあるPCで動かします(`--hub` と `--token` は目と同じ)
+
 ## 画面を見る(手前のウィンドウ → 撮ってよいか → 観察係)
 
 読み取りの本線は画面です。ゲームごとの検出コードは持たず、何が写っているかは神経の観察係(画像を読めるモデル、頭とは別)が判断します。
@@ -254,6 +278,7 @@ uv run pyright         # 型チェック
 | `src/guide/state.py` | 状態ストア(ゴール・facts・進捗・recent・最近のゲームの出来事) |
 | `src/guide/statedb.py` | 状態ストアの保存先(SQLite) |
 | `src/guide/games` | ゲームごとの知識(ログの読み方と、状態ストアへの当て方) |
+| `src/guide/mouth` | 口。VOICEVOX 互換のエンジンで返事を声にして鳴らすプラグイン(`guide-mouth`) |
 | `src/guide/eye` | 目。Minecraft のログを追いかけて送るもの(`guide-eye-minecraft`)と、手前のウィンドウを見張って撮る画面の目(`screen/`、`guide-eye-screen`) |
 | `src/guide/observe` | 撮ってよいかの判定、観察係(VLM)とその予算、画像ファイルで試す `guide-observe` |
 | `src/guide/truth.py` | Modが書いた正解の記録を読み、フレームの時刻で状態・画面・出来事を引く |

@@ -161,6 +161,36 @@ FIELDS: tuple[Field, ...] = (
         placeholder="C:\\Users\\you\\curseforge\\minecraft\\Instances\\MyPack\\logs\\latest.log",
     ),
     Field(
+        "GUIDE_TTS_SPEAKER",
+        "声の番号",
+        "声",
+        "VOICEVOX を起動しておくと返事を読み上げます(下の「声の読み上げ」も起動にします)。"
+        "番号は guide-mouth --list-speakers で一覧できます。3 はずんだもん",
+        placeholder="3",
+    ),
+    Field(
+        "GUIDE_TTS_SPEED",
+        "話す速さ",
+        "声",
+        "1.0 がふつう。1.2 で少し速く",
+        placeholder="1.0",
+    ),
+    Field(
+        "GUIDE_TTS_VOLUME",
+        "声の大きさ",
+        "声",
+        "1.0 がふつう",
+        placeholder="1.0",
+    ),
+    Field(
+        "GUIDE_TTS_URL",
+        "読み上げエンジンのアドレス",
+        "声",
+        "VOICEVOX 以外の互換エンジンを使うときだけ(AivisSpeech は http://127.0.0.1:10101)",
+        placeholder="http://127.0.0.1:50021",
+        advanced=True,
+    ),
+    Field(
         "GUIDE_RECORD_DIR",
         "記録を残すフォルダ",
         "記録",
