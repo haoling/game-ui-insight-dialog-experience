@@ -222,6 +222,19 @@ class GameCanvas:
         await asyncio.sleep(0.15)  # 勢いでさらに流れないように、止めてから離す
         await mouse.up()
 
+    async def mark(self, points: list[tuple[float, float]], label: str = "") -> None:
+        """AIが押そうとしている場所を、Chrome の画面に重ねて見せる(試しで本人が押すとき)。
+
+        ゲームの外側のページに、クリックを通す(pointer-events: none)印を重ねるだけで、
+        ゲームには触らない。撮る前に unmark で消す(印が画面の判断に混ざらないように)。
+        """
+        current = await self.refresh()
+        spots = [list(current.box.point(nx, ny)) for nx, ny in points]
+        await self.page.evaluate(_MARK_JS, [spots, label])
+
+    async def unmark(self) -> None:
+        await self.page.evaluate(_UNMARK_JS)
+
     async def engines(self) -> list[str]:
         return cast(list[str], await self.frame.evaluate(_ENGINE_JS))
 
@@ -292,6 +305,43 @@ async def probe(page: Page, *, timeout: float = 15.0) -> dict[str, Any]:
             "engines": await game.engines(),
         }
     return result
+
+
+_MARK_JS = """([spots, label]) => {
+  document.getElementById('__guide_hand_mark')?.remove();
+  const root = document.createElement('div');
+  root.id = '__guide_hand_mark';
+  root.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;'
+    + 'pointer-events:none;';
+  spots.forEach(([x, y], i) => {
+    const ring = document.createElement('div');
+    ring.style.cssText = `position:fixed;left:${x - 22}px;top:${y - 22}px;width:44px;height:44px;`
+      + 'border:4px solid #ff2d55;border-radius:50%;box-shadow:0 0 0 3px #fff8,0 0 12px #ff2d55;'
+      + 'pointer-events:none;box-sizing:border-box;';
+    root.appendChild(ring);
+    if (i === 0 && label) {
+      const tag = document.createElement('div');
+      tag.textContent = label;
+      tag.style.cssText = `position:fixed;left:${x + 28}px;top:${y - 14}px;max-width:320px;`
+        + 'padding:4px 8px;background:#ff2d55;color:#fff;font:bold 14px sans-serif;'
+        + 'border-radius:6px;pointer-events:none;white-space:nowrap;overflow:hidden;'
+        + 'text-overflow:ellipsis;';
+      root.appendChild(tag);
+    }
+  });
+  if (spots.length > 1) {
+    const [[x0, y0], [x1, y1]] = spots;
+    const len = Math.hypot(x1 - x0, y1 - y0), ang = Math.atan2(y1 - y0, x1 - x0);
+    const line = document.createElement('div');
+    line.style.cssText = `position:fixed;left:${x0}px;top:${y0 - 2}px;width:${len}px;height:4px;`
+      + 'background:#ff2d55;transform-origin:0 50%;pointer-events:none;'
+      + `transform:rotate(${ang}rad);`;
+    root.appendChild(line);
+  }
+  document.documentElement.appendChild(root);
+}"""
+
+_UNMARK_JS = "() => document.getElementById('__guide_hand_mark')?.remove()"
 
 
 _LISTEN_JS = """([index, binding]) => {

@@ -795,7 +795,12 @@ class Operator:
             self.human.clear()
             if self.on_instruct is not None:
                 self.on_instruct(f"[{index}/{total}] {what} … 期待: {step.expect}")
-            got = await self.human.wait_click(self.limits.human_timeout)
+            spots = [point] + ([grid.center(*step.to_cell)] if step.to_cell else [])
+            await self._mark(spots, f"{index}/{total} {step.target}")
+            try:
+                got = await self.human.wait_click(self.limits.human_timeout)
+            finally:
+                await self._unmark()
             if got is None:
                 self._log(before, record | {"ok": False})
                 raise _Stop("stop", "本人が押すのを待ちきれなかった")
@@ -831,6 +836,25 @@ class Operator:
         if risky:
             raise _Stop("risky", f"取り消せない画面が出たので止めた: {note}")
         return ok, after, note if not ok else ""
+
+    async def _mark(self, spots: list[tuple[float, float]], label: str) -> None:
+        """画面に押す場所の印を出す(出せる画面だけ。失敗しても続ける)。"""
+        mark = getattr(self.screen, "mark", None)
+        if mark is None:
+            return
+        try:
+            await mark(spots, label)
+        except Exception as e:
+            log.debug("印を出せなかった: %s", e)
+
+    async def _unmark(self) -> None:
+        unmark = getattr(self.screen, "unmark", None)
+        if unmark is None:
+            return
+        try:
+            await unmark()
+        except Exception as e:
+            log.debug("印を消せなかった: %s", e)
 
     async def _check(
         self, before: bytes, after: bytes, what: str, expect: str

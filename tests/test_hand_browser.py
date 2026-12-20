@@ -269,6 +269,22 @@ async def test_click_watcher_waits_for_the_player(page: Page) -> None:
     assert await watcher.wait_click(2) == (pytest.approx(0.2), pytest.approx(0.5))
 
 
+async def test_mark_shows_the_spot_and_lets_clicks_through(page: Page) -> None:
+    from guide.hand.browser import ClickWatcher
+
+    game = await find_canvas(page)
+    assert game is not None
+    watcher = ClickWatcher(game)
+    await watcher.start()
+    await game.mark([(0.75, 0.25), (0.75, 0.75)], "1/2 品物")
+    assert await page.locator("#__guide_hand_mark").count() == 1
+    # 印の上から押しても、ゲームに届く
+    await page.mouse.click(*(await game.refresh()).box.point(0.75, 0.25))
+    assert await watcher.wait_click(2) == (0.75, 0.25)
+    await game.unmark()
+    assert await page.locator("#__guide_hand_mark").count() == 0
+
+
 async def test_wait_for_canvas_retries_until_the_game_appears(page: Page) -> None:
     # 遅れて差し込まれる iframe(つないだ直後にまだ見えていないゲーム本体の代わり)
     await page.evaluate("document.getElementById('game_frame').remove()")
