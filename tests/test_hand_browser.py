@@ -271,3 +271,12 @@ async def test_wait_for_canvas_retries_until_the_game_appears(page: Page) -> Non
     game = await wait_for_canvas(page, timeout=10, interval=0.1)
     assert game is not None
     assert strip_url(game.frame.url).endswith("/game.html")
+
+
+def test_last_step_continues_numbering(tmp_path: Path) -> None:
+    from guide.hand.browser import last_step
+
+    path = tmp_path / "steps.jsonl"
+    assert last_step(path) == 0
+    path.write_text('{"step": 1}\n{"step": 31}\n\n', encoding="utf-8")
+    assert last_step(path) == 31

@@ -295,6 +295,17 @@ _LISTEN_JS = """([index, binding]) => {
 }"""
 
 
+def last_step(path: Path) -> int:
+    """記録済みの steps.jsonl の最後の手の番号(無ければ0)。"""
+    if not path.exists():
+        return 0
+    last = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        with contextlib.suppress(ValueError, TypeError, KeyError):
+            last = max(last, int(json.loads(line)["step"]))
+    return last
+
+
 class ClickRecorder:
     """本人がゲーム画面を押すたびに、押した場所(割合)と前後の画面を残す。「見せて覚える」の素。
 
@@ -324,6 +335,7 @@ class ClickRecorder:
 
     async def start(self) -> None:
         self.out.mkdir(parents=True, exist_ok=True)
+        self.steps = last_step(self.out / "steps.jsonl")  # 同じフォルダなら続きの番号から
         meta = {
             "page": strip_url(self.game.page.url),
             "frame": strip_url(self.game.frame.url),
