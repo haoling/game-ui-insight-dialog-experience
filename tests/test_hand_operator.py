@@ -430,7 +430,11 @@ async def test_grounder_gives_exact_point() -> None:
 async def test_grounder_far_from_cell_is_confirmed_by_the_hand(tmp_path: Path) -> None:
     # 頭のマス(A1)の読み違いでも、手が赤い丸の画面を見て「合っている」なら押す
     screen = game()
-    ground = Grounder(TextAsker(['{"found": true, "x": 240, "y": 150}']), style_for("x", "pixel"))
+    # 切り抜いて探し直しても A1 の近くには無い → 手が赤い丸で確かめる
+    ground = Grounder(
+        TextAsker(['{"found": true, "x": 240, "y": 150}', '{"found": false}']),
+        style_for("x", "pixel"),
+    )
     planner = ScriptedAsker([plan(tap("A1")), end("done")])
     hand = checker({"ok": True, "reason": "掘り出し物"}, ok())
     outcome = await operator(screen, planner, hand, grounder=ground, log_dir=tmp_path / "r").run()
@@ -450,6 +454,46 @@ async def test_grounder_far_and_wrong_goes_back_to_the_planner() -> None:
     assert outcome.status == "stop"
     assert screen.clicks == []
     assert "A1で見つけた" in planner.prompt(1)
+
+
+async def test_grounder_far_retries_inside_the_planners_cell() -> None:
+    # 同じ文字の物が並ぶと、座標係が隣(A1)を答える。頭のマス(M8)の周りを切り抜いて探し直し、
+    # そこで見つけた場所を押す。手の確かめは呼ばない
+    screen = game()
+    asker = TextAsker(['{"found": true, "x": 5, "y": 5}', '{"found": true, "x": 50, "y": 50}'])
+    ground = Grounder(asker, style_for("x", "pixel"))
+    planner = ScriptedAsker([plan(tap("M8")), end("done")])
+    hand = checker(ok())
+    outcome = await operator(screen, planner, hand, grounder=ground).run()
+    assert outcome.status == "done"
+    # M8 の周り(K〜O 列、6〜9 段)= 横 0.625〜0.9375、縦 5/9〜1 の枠。切り抜きは 100x80 画素
+    (x, y) = screen.clicks[0]
+    assert x == pytest.approx(0.625 + 50 / 100 * 0.3125, abs=0.01)
+    assert y == pytest.approx(5 / 9 + 50 / 80 * 4 / 9, abs=0.01)
+    assert len(hand.calls) == 1  # 押した後の確かめだけ
+
+
+async def test_grounder_busy_is_retried() -> None:
+    calls: list[int] = []
+
+    class Busy:
+        model = "bytedance/ui-tars-1.5-7b"
+
+        async def ask(
+            self, messages: Any, images: Any = (), schema: Any = None, schema_name: str = "reply"
+        ) -> Reply:
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("HTTP 429: rate-limited upstream")
+            return Reply("click(start_box='(231,143)')", {"cost": 0.0001})
+
+    screen = game()
+    ground = Grounder(Busy(), style_for("ui-tars-1.5"))
+    planner = ScriptedAsker([plan(tap("M8")), end("done")])
+    outcome = await operator(screen, planner, grounder=ground).run()
+    assert outcome.status == "done"
+    assert len(calls) == 2
+    assert screen.clicks == [(pytest.approx(0.75), pytest.approx(143 / 168))]
 
 
 async def test_grounder_not_found_goes_back_to_the_planner() -> None:

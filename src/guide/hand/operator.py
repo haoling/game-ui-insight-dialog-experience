@@ -38,7 +38,7 @@ from typing import Any, Protocol, cast
 
 import json_repair
 
-from guide.hand.ground import Grid, Grounder, draw_grid, style_for
+from guide.hand.ground import Grid, Grounder, Located, draw_grid, style_for
 
 log = logging.getLogger("guide.hand.operator")
 
@@ -124,6 +124,11 @@ PLANNER_PROMPT = """\
   手が「期待どおりでない」と言っていても、今回の画面で実際に進んでいれば(選べている、
   画面が進んだなど) advanced、進んでいなければ retry。最初の計画は advanced
 - 「これまで」に、本当に進まなかった手(retry)があれば、同じ計画をくり返さず別のやり方を考える
+- 前の計画の各手の expect が、今回の画面で本当にそうなっているかを1つずつ確かめる。手が
+  「期待どおり」と言っていても、選んだはずの物が選ばれていなければ、押し損ねか、隣の物を
+  押して選択を外したと考える。「押せない物だったのだろう」などの推測で片付けず、
+  その物をもう一度計画に入れる(2回目も選べなければ本人に聞く)
+- 押すたびに ON/OFF や選択・解除が切り替わる物は、押す前に今の状態を見て、もうなっている物は押さない
 - 本物のお金を払う、有償の石(課金で買う通貨)を使う、ガチャを引く、アカウントや設定を
   変える画面・手では、risky を true にして status を stop にする
 - ゲーム内で稼ぐ通貨(ゴールドなど)での買い物は、目的がそれを頼んでいるときだけ計画してよい。
@@ -158,6 +163,8 @@ CHECK_PROMPT = """\
 確認画面が出ている。
 予定外の画面(確認ダイアログ、エラー、別の画面)が出ていたら ok は false にして、
 note に何が出たかを書く。
+選ぶ操作なのに別の物の選択が外れた・印が消えた、減るはずの数字が増えた(逆向きに動いた)
+ときも ok は false にして、note に何がどう変わったかを書く。
 JSONで {{"ok": true, "risky": false, "note": "..."}} と答える
 """
 
@@ -900,11 +907,9 @@ class Operator:
         """座標係に正確な場所を聞く。頭のマスから離れていたら、手に赤い丸の画面で確かめさせる。"""
         assert self.grounder is not None
         try:
-            got = await self.grounder.locate(image, step.target)
+            got = await self._locate(image, step.target)
         except Exception as e:
-            return None, f"座標係を呼べなかった({e})", {"error": str(e)}
-        if got.cost is not None:
-            self._cost += got.cost
+            return None, f"座標係を呼べなかった({str(e)[:200]})", {"error": str(e)[:500]}
         info: dict[str, Any] = {
             "model": self.grounder.asker.model,
             "found": got.found,
@@ -919,6 +924,29 @@ class Operator:
         if not grid.near(step.cell, got.x, got.y):
             where = grid.label_at(got.x, got.y)
             info["off"] = where
+            # 同じ文字の物が並ぶと、座標係は隣の物を答えることがある。頭のマスの周りだけを
+            # 切り抜いてもう一度探し、マスの近くで見つかればそれを押す
+            try:
+                near = await self._locate(image, step.target, grid.box(step.cell))
+            except Exception as e:
+                near = None
+                info["near"] = {"error": str(e)[:300]}
+            if near is not None:
+                info["near"] = {
+                    "found": near.found,
+                    "x": near.x,
+                    "y": near.y,
+                    "raw": near.raw[:300],
+                    "cost": near.cost,
+                }
+                info["cost"] = (info["cost"] or 0.0) + (near.cost or 0.0)
+                if (
+                    near.found
+                    and near.x is not None
+                    and near.y is not None
+                    and grid.near(step.cell, near.x, near.y)
+                ):
+                    return (near.x, near.y), "", info
             ok, why, cost = await self._confirm(image, step.target, got.x, got.y)
             info["confirm"] = {"ok": ok, "reason": why, "cost": cost}
             info["cost"] = (info["cost"] or 0.0) + (cost or 0.0)
@@ -930,6 +958,25 @@ class Operator:
                 info,
             )
         return (got.x, got.y), "", info
+
+    async def _locate(
+        self, image: bytes, target: str, box: tuple[float, float, float, float] | None = None
+    ) -> Located:
+        """座標係を呼ぶ。混み合い(HTTP 429 など)は少し待って2回までやり直す。"""
+        assert self.grounder is not None
+        for attempt in range(3):
+            try:
+                got = await self.grounder.locate(image, target, box)
+            except Exception as e:
+                text = str(e)
+                if attempt == 2 or not any(k in text for k in ("429", "503", "rate")):
+                    raise
+                await self.sleep(2.0 * (attempt + 1))
+                continue
+            if got.cost is not None:
+                self._cost += got.cost
+            return got
+        raise AssertionError("unreachable")
 
     async def _confirm(
         self, image: bytes, target: str, x: float, y: float

@@ -16,7 +16,7 @@ from __future__ import annotations
 import io
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal, Protocol, cast
 
 import json_repair
@@ -82,6 +82,15 @@ class Grid:
         c = min(self.cols - 1, max(0, int(nx * self.cols)))
         r = min(self.rows - 1, max(0, int(ny * self.rows)))
         return abs(c - col) <= margin and abs(r - row) <= margin
+
+    def box(
+        self, cell: tuple[int, int], cols: int = 2, rows: int = 2
+    ) -> tuple[float, float, float, float]:
+        """cell と周り(横 cols・縦 rows マス)を囲む枠 (x0, y0, x1, y1)。画面の割合。"""
+        col, row = cell
+        c0, c1 = max(0, col - cols), min(self.cols, col + cols + 1)
+        r0, r1 = max(0, row - rows), min(self.rows, row + rows + 1)
+        return c0 / self.cols, r0 / self.rows, c1 / self.cols, r1 / self.rows
 
 
 def draw_grid(image: bytes, grid: Grid, *, mark: tuple[float, float] | None = None) -> bytes:
@@ -250,6 +259,26 @@ def fit(image: bytes, multiple: int | None) -> bytes:
     return buf.getvalue()
 
 
+def crop(image: bytes, box: tuple[float, float, float, float]) -> bytes:
+    """画面の割合の枠 (x0, y0, x1, y1) で切り抜いた JPEG。"""
+    from PIL import Image
+
+    with Image.open(io.BytesIO(image)) as img:
+        w, h = img.size
+        x0, y0, x1, y1 = box
+        out = img.convert("RGB").crop(
+            (
+                round(x0 * w),
+                round(y0 * h),
+                max(round(x0 * w) + 1, round(x1 * w)),
+                max(round(y0 * h) + 1, round(y1 * h)),
+            )
+        )
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
 def _ask_text(style: Style, target: str, size: tuple[int, int]) -> str:
     if style.prompt == "ui-tars":
         return (
@@ -272,7 +301,22 @@ class Grounder:
     asker: Asker
     style: Style
 
-    async def locate(self, image: bytes, target: str) -> Located:
+    async def locate(
+        self,
+        image: bytes,
+        target: str,
+        box: tuple[float, float, float, float] | None = None,
+    ) -> Located:
+        """box(画面の割合の枠)を渡すと、その中だけを切り抜いて探す。答えは画面全体の割合。"""
+        if box is None:
+            return await self._locate(image, target)
+        x0, y0, x1, y1 = box
+        got = await self._locate(crop(image, box), target)
+        if not got.found or got.x is None or got.y is None:
+            return got
+        return replace(got, x=x0 + got.x * (x1 - x0), y=y0 + got.y * (y1 - y0))
+
+    async def _locate(self, image: bytes, target: str) -> Located:
         import base64
         import time
 
