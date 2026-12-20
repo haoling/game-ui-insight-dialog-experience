@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
-ROLE_LABELS = {"head": "頭", "observer": "観察係", "system": "システムモデル"}
+ROLE_LABELS = {"head": "頭", "observer": "観察係", "system": "システムモデル", "ear": "耳"}
 
 
 @dataclass

@@ -230,6 +230,13 @@ function fieldRow(f) {
     input = el("select", { id }, f.options.map(([v, label]) => el("option", { value: v }, label)));
     input.value = f.value || "";
     if (input.value !== (f.value || "")) { input.append(el("option", { value: f.value }, f.value)); input.value = f.value; }
+    if (f.key === "GUIDE_EAR_KEY") {
+      // 押して話すキーを選んだら、耳(guide-ear)も起動するようにする
+      input.addEventListener("change", () => {
+        const use = document.querySelector('#builtins input[data-run="guide-ear"]');
+        if (use && input.value) use.checked = true;
+      });
+    }
   } else if (f.kind === "voice") {
     const sel = el("select", { id }, el("option", { value: "" }, "(選んでいません)"));
     if (f.value) { sel.append(el("option", { value: f.value }, `番号 ${f.value}`)); sel.value = f.value; }

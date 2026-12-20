@@ -7,6 +7,7 @@ services:
         required: false
     ports:
       - "8765:8765"
+      - "8766:8766"  # GUIDE_HTTPS=self-signed のときだけ使う
     volumes:
       - guide-data:/data
     restart: unless-stopped

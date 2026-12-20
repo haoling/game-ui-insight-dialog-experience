@@ -58,6 +58,7 @@ BUILTINS: dict[str, str] = {
     "guide-eye-screen": "画面の目",
     "guide-eye-minecraft": "Minecraft のログの目",
     "guide-mouth": "声の読み上げ(VOICEVOX)",
+    "guide-ear": "声で話しかける(マイク)",
 }
 
 
@@ -219,6 +220,7 @@ def default_config_data(environ: Mapping[str, str], *, windows: bool) -> dict[st
                 "run": "guide-mouth",
                 "enabled": bool(environ.get("GUIDE_TTS_SPEAKER") or environ.get("GUIDE_TTS_URL")),
             },
+            {"run": "guide-ear", "enabled": bool(environ.get("GUIDE_EAR_KEY"))},
         ],
     }
 

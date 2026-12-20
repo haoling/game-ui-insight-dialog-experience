@@ -24,6 +24,6 @@ ENV GUIDE_HOST=0.0.0.0 \
     GUIDE_DB=/data/guide.db \
     PATH="/app/.venv/bin:$PATH"
 VOLUME ["/data"]
-EXPOSE 8765
+EXPOSE 8765 8766
 
 CMD ["guide-nerve"]

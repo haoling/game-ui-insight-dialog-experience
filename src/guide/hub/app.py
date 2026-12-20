@@ -14,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, ValidationError
 
+from guide.ear.audio import audio_format
 from guide.hub.auth import TokenGuard
 from guide.hub.core import Hub
 from guide.hub.observe import ObserverQueue, snapshot
@@ -282,9 +283,18 @@ def create_app(
 
         hub.connect(component, send)
         left = False
+        last_down: Envelope | None = None
         try:
             while True:
-                raw = await websocket.receive_text()
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect(int(msg.get("code") or 1000))
+                chunk = msg.get("bytes")
+                if chunk is not None:
+                    # 耳のマイクの音(PCM 16bit)。押して話しているあいだだけためる
+                    hub.clips.feed(component, chunk)
+                    continue
+                raw = msg.get("text") or ""
                 try:
                     data = json.loads(raw)
                     if not isinstance(data, dict):
@@ -308,10 +318,28 @@ def create_app(
                     g = env.payload.get("game")
                     if isinstance(g, dict) and cast(dict[str, Any], g).get("id"):
                         conn_game = str(cast(dict[str, Any], g)["id"])
+                elif env.type == "ptt.down":
+                    # 音を送ると言った ptt.down なら、ここからの音を1つのクリップにためる
+                    rate = audio_format(env.payload)
+                    if rate is not None:
+                        hub.clips.start(component, env.id, env.session_id, rate)
+                        last_down = env
+                elif env.type == "ptt.up":
+                    hub.clips.stop(component)
+                    last_down = None
                 await hub.publish(env)
         except WebSocketDisconnect as e:
             left = e.code in GRACEFUL_CLOSE
         finally:
+            if last_down is not None and hub.clips.recording(component):
+                # 押したまま切れた。そこまでの声で聞き取る(話し中のまま止まらないように)
+                hub.clips.stop(component)
+                with contextlib.suppress(Exception):
+                    await hub.publish(
+                        last_down.child(
+                            "ptt.up", last_down.source, payload={"origin": "disconnected"}
+                        )
+                    )
             with contextlib.suppress(Exception):
                 hub.disconnect(component, sender=send, left=left)
 

@@ -16,6 +16,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, cast
 
+from guide.ear.audio import audio_format
+from guide.ear.stt import SttConfig, SttError, Transcriber
 from guide.games import declared, rules_for, same_game
 from guide.head import Head, PromptLayers, build_messages, parse_head_output
 from guide.head.client import Completion
@@ -101,6 +103,10 @@ UNSPOKEN_REPLAY_SEC = 60.0
 """口が無くて読めなかった返事を、口がつなぎ直したら読み直す猶予(秒)。"""
 HINT_EVENTS_WITHIN_SEC = 120.0
 """観察係に添える、Modやログの最近の出来事(何件、何秒前まで)。"""
+STT_SOURCE = "stt@hub"
+"""神経が聞き取った文字(stt.final)の source。"""
+MIN_SPEECH_SEC = 0.3
+"""これより短く押しただけなら、聞き取りに回さない(押し間違い)。"""
 
 
 def to_input(env: Envelope, now: float) -> Input | None:
@@ -223,6 +229,8 @@ class Session:
         read_timeout: float = READ_TIMEOUT_SEC,
         head_timeout: float = HEAD_TIMEOUT_SEC,
         pace: PaceConfig | None = None,
+        stt: Transcriber | None = None,
+        stt_config: SttConfig | None = None,
     ) -> None:
         self.session_id = session_id
         self.hub = hub
@@ -269,6 +277,12 @@ class Session:
         self.pace = Pace(pace) if pace is not None else None
         """観察の頻度(低/高)。None なら切り替えない(観察係は予算の許すかぎり見る)。"""
         self._apply_pace()
+        self.stt = stt
+        """声を文字にする係。None なら耳から音が届いても聞き取れない(そう伝える)。"""
+        self.stt_config = stt_config or SttConfig()
+        self._listening_down: str | None = None
+        """いま聞いている、音つきの ptt.down の id(ハブのクリップの名前)。"""
+        self._stt_task: asyncio.Task[None] | None = None
 
     # ---- 起動と停止 ------------------------------------------------------
 
@@ -280,7 +294,8 @@ class Session:
         if self.observer is not None:
             await self.observer.aclose()
         reads = [r.timer for r in self._reads.values()]
-        for t in (*self._timers, *self._asking, *reads, self._head_task, self._task):
+        tasks = (*self._timers, *self._asking, *reads, self._stt_task, self._head_task, self._task)
+        for t in tasks:
             if t is not None:
                 t.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -348,6 +363,13 @@ class Session:
             case "screen.observed":
                 if not await self._observed(env):
                     return
+            case "ptt.down":
+                # 話し始めた。前の聞き取りが残っていれば捨てる(新しい発話が勝つ)
+                if self._stt_task is not None:
+                    self._stt_task.cancel()
+                    self._stt_task = None
+                rate = audio_format(env.payload)
+                self._listening_down = env.id if rate is not None else None
             case "tool.result":
                 # 目が「撮れない」と自分で返した read_screen なら、もう観察係の答えは待たない
                 read = self._reads.pop(env.correlation_id or "", None)
@@ -709,8 +731,13 @@ class Session:
                     self._head_task.cancel()
                     self._head_task = None
             case FinalizeStt():
-                # STT(Pipecat)をつないだら、ここで確定を要求する。文字入力では stt.final が直接来る
-                pass
+                # 耳の音なら聞き取りに回す。文字入力(ダッシュボード)では stt.final が直接来る
+                down, self._listening_down = self._listening_down, None
+                if down is not None:
+                    task = asyncio.create_task(self._transcribe(down, cause), name="stt")
+                    self._stt_task = task
+                    self._asking.add(task)
+                    task.add_done_callback(self._asking.discard)
             case InvokeHead():
                 await self._invoke_head(cmd, cause)
             case Speak(utterance_id=utt, message=message):
@@ -761,6 +788,41 @@ class Session:
                         payload={"scene": scene, "frame_ref": frame_ref},
                     ),
                 )
+
+    async def _transcribe(self, down_id: str, cause: Envelope) -> None:
+        """押して話した音を文字にして stt.final を出す。聞き取れなくても必ず出す
+        (出さないとターンが確定待ちのまま止まる)。結果は話した耳にも返す(画面に出せるように)。"""
+        clip = self.hub.clips.take(down_id)
+        if clip is None:
+            return  # 音が届かなかった(文字で話しかけた ptt など)
+        lang = self.stt_config.lang
+        payload: dict[str, Any] = {"text": "", "lang": lang, "audio_sec": round(clip.seconds, 2)}
+        if clip.seconds < MIN_SPEECH_SEC:
+            payload["skipped"] = "too_short"
+        elif self.stt is None:
+            payload["error"] = "聞き取りの係(GUIDE_STT)が設定されていません"
+        else:
+            keyterms = list(self.stt_config.keyterms)
+            for name in self.game_names.values():
+                if name and name not in keyterms:
+                    keyterms.append(name)
+            started = time.monotonic()
+            try:
+                t = await self.stt.transcribe(clip.wav(), lang=lang, keyterms=keyterms)
+                payload["text"] = t.text
+                payload["model"] = t.model
+                if isinstance(t.usage.get("cost"), int | float):
+                    payload["cost"] = t.usage["cost"]
+            except SttError as e:
+                log.warning("聞き取れませんでした: %s", e)
+                payload["error"] = str(e)
+            except Exception as e:
+                log.exception("聞き取りに失敗しました")
+                payload["error"] = repr(e)
+            payload["latency_ms"] = round((time.monotonic() - started) * 1000)
+        final = cause.child("stt.final", STT_SOURCE, payload=payload)
+        await self.hub.publish(final)
+        await self.hub.send_to(clip.component, final, record=False)
 
     async def _run_tool(self, inv: int, call: dict[str, Any], cause: Envelope) -> None:
         """ツールを名乗ったプラグインに tool.call を送る。答えは tool.result で受信箱に戻る。

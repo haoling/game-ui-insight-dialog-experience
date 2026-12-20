@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14161a">
-<title>GUIDE の口</title>
+<title>GUIDE の口と耳</title>
 <style>
   :root { color-scheme: dark; --bg: #14161a; --fg: #e8e8ea; --dim: #9a9ca3; --accent: #6cc3a0; --warn: #e3a857; --line: #2a2d34; }
   * { box-sizing: border-box; }
@@ -32,16 +32,21 @@
   .hint { font-size: 13px; color: var(--dim); }
   label.chk { display: flex; gap: 8px; align-items: flex-start; color: var(--fg); margin-top: 12px; }
   #error { color: var(--warn); font-size: 14px; min-height: 1.2em; }
+  #talk { font-size: 20px; padding: 26px 18px; background: #3a6ea5; color: #fff; user-select: none; -webkit-user-select: none; touch-action: none; }
+  #talk.on { background: #d0574f; }
+  #heard { font-size: 15px; color: var(--dim); text-align: center; min-height: 1.4em; }
 </style>
 </head>
 <body>
 <header>
-  <h1>GUIDE の口</h1>
+  <h1>GUIDE の口と耳</h1>
   <span id="status">止まっています</span>
 </header>
 <main>
   <div id="now" class="idle">「はじめる」を押すと、この端末で返事を読み上げます。</div>
   <button id="start">はじめる</button>
+  <button id="talk" hidden>押しているあいだ話す</button>
+  <div id="heard"></div>
   <div id="error"></div>
   <div id="log"></div>
 </main>
@@ -59,6 +64,7 @@
     <button class="sub" id="reset">設定を戻す</button>
     <button class="sub" id="stopAll">この端末では鳴らさない</button>
   </div>
+  <label class="chk"><input type="checkbox" id="useEar" checked> この端末のマイクで話しかける(「押しているあいだ話す」ボタン。PCではスペースキーでも)</label>
   <p class="hint">切れていた間の返事は、1分以内につなぎ直せば読み直します。口が2つ以上つながっているときは、最後につないだものが読み上げます。画面を消すと止まる端末があるので、読み上げ中は画面を点けたままにします。</p>
 </details>
 <script>
@@ -182,7 +188,7 @@ function connect() {
   ws.onopen = () => {
     retry = 1000;
     setStatus("つながっています", "ok");
-    send({type: "plugin.hello", payload: {name: "声(ブラウザ)", version: "0.1.0", provides: {mouth: true}}});
+    send({type: "plugin.hello", payload: {name: "声(ブラウザ)", version: "0.1.0", provides: {mouth: true, ear: earOn()}}});
     showNow("");
   };
   ws.onmessage = (ev) => {
@@ -191,11 +197,13 @@ function connect() {
     const p = env.payload || {};
     if (env.type === "tts.play") speak(p.utterance_id, String(p.text || ""), env.session_id, !!p.replay);
     else if (env.type === "tts.stop") stop(p.utterance_id);
+    else if (env.type === "stt.final") heard(p);
   };
   ws.onclose = () => {
     if (ws !== sock) return;  // 自分で捨てた古い接続
     ws = null;
     if (current) current.abort.abort();
+    if (talking || tailTimer) { talking = false; clearTimeout(tailTimer); tailTimer = null; $("talk").classList.remove("on"); }
     if (!running) return;
     setStatus("切れました。つなぎ直します…", "bad");
     reconnectTimer = setTimeout(connect, retry);
@@ -261,6 +269,7 @@ $("start").onclick = async () => {
   startKeep();
   running = true;
   $("start").hidden = true;
+  $("talk").hidden = !earOn();
   keepAwake();
   try {
     const info = await (await fetch("/api/info")).json();
@@ -277,6 +286,7 @@ $("stopAll").onclick = () => {
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   setStatus("止まっています", "");
   $("start").hidden = false;
+  $("talk").hidden = true;
   showNow("");
 };
 
@@ -302,7 +312,109 @@ $("keepAlive").onchange = () => {
   if (!running) return;
   if (prefs.keepAlive) startKeep(); else stopKeep();
 };
+$("useEar").checked = prefs.useEar !== false;
+$("useEar").onchange = () => {
+  prefs.useEar = $("useEar").checked; savePrefs();
+  $("talk").hidden = !(running && earOn());
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    send({type: "plugin.hello", payload: {name: "声(ブラウザ)", version: "0.1.0", provides: {mouth: true, ear: earOn()}}});
+  }
+};
 $("reset").onclick = () => { for (const k of Object.keys(prefs)) delete prefs[k]; savePrefs(); syncControls(); };
+
+// ---- 耳: 押しているあいだのマイクの音を、16kHz・16bit の PCM にして神経へ送る ----
+const EAR_RATE = 16000, TAIL_MS = 300;
+let mic = null, talking = false, tailTimer = null;
+function earOn() { return $("useEar").checked; }
+
+function heard(p) {
+  const text = String(p.text || "");
+  let line;
+  if (p.error) line = "聞き取れませんでした: " + p.error;
+  else if (p.skipped === "too_short") line = "短すぎたので聞き取りませんでした";
+  else if (!text) line = "何も聞き取れませんでした";
+  else line = "あなた: 「" + text + "」";
+  $("heard").textContent = line;
+  addLog(line);
+}
+
+async function openMic() {
+  if (mic) return mic;
+  if (!window.isSecureContext || !navigator.mediaDevices) {
+    throw new Error("マイクは https のページか、神経と同じPC(127.0.0.1)で開いたページでだけ使えます");
+  }
+  const stream = await navigator.mediaDevices.getUserMedia(
+    {audio: {channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  const ctx = new AudioContext();
+  const src = ctx.createMediaStreamSource(stream);
+  // ScriptProcessor は古い仕組みだが、どのブラウザでも動く。出力は無音のまま
+  const node = ctx.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = (e) => {
+    if (!talking && !tailTimer) return;
+    sendPcm(e.inputBuffer.getChannelData(0), ctx.sampleRate);
+  };
+  src.connect(node); node.connect(ctx.destination);
+  mic = {stream, ctx, node};
+  return mic;
+}
+
+function sendPcm(f32, rate) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const ratio = rate / EAR_RATE, n = Math.floor(f32.length / ratio);
+  const out = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    // 間の値を平均して 16kHz にする(高い音の折り返しを少し抑える)
+    const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = a; j < b && j < f32.length; j++) sum += f32[j];
+    const v = Math.max(-1, Math.min(1, sum / (b - a)));
+    out[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  ws.send(out.buffer);
+}
+
+async function talkStart() {
+  if (talking || !running) return;
+  $("error").textContent = "";
+  if (tailTimer) {  // 離してすぐ押し直した。同じ発話の続き
+    clearTimeout(tailTimer); tailTimer = null;
+    talking = true; $("talk").classList.add("on");
+    return;
+  }
+  if (!mic) {
+    try { await openMic(); }
+    catch (e) { $("error").textContent = "マイクを使えません: " + e.message; return; }
+    $("heard").textContent = "マイクを使えるようになりました。もう一度押して話してください";
+    return;  // 許可を聞いているあいだに指を離していることが多いので、この回は話さない
+  }
+  if (mic.ctx.state === "suspended") { try { await mic.ctx.resume(); } catch (_) {} }
+  if (!ws || ws.readyState !== WebSocket.OPEN) { $("error").textContent = "神経につながっていません"; return; }
+  talking = true;
+  $("talk").classList.add("on");
+  $("heard").textContent = "聞いています…";
+  send({type: "ptt.down", payload: {origin: "ptt", audio: {rate: EAR_RATE}}});
+}
+
+function talkEnd() {
+  if (!talking) return;
+  talking = false;
+  $("talk").classList.remove("on");
+  // 語尾が切れないよう、離してから少しだけ送り続ける
+  tailTimer = setTimeout(() => {
+    tailTimer = null;
+    send({type: "ptt.up", payload: {origin: "ptt"}});
+  }, TAIL_MS);
+}
+
+const talkBtn = $("talk");
+talkBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); talkBtn.setPointerCapture(e.pointerId); talkStart(); });
+for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) talkBtn.addEventListener(ev, talkEnd);
+talkBtn.addEventListener("contextmenu", (e) => e.preventDefault());
+document.addEventListener("keydown", (e) => {
+  if (e.code !== "Space" || e.repeat || !running || !earOn() || e.target.closest("input, select, textarea")) return;
+  e.preventDefault(); talkStart();
+});
+document.addEventListener("keyup", (e) => { if (e.code === "Space") talkEnd(); });
 
 (async () => {
   try {

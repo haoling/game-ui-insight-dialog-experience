@@ -32,7 +32,7 @@ echo uv を入れました。
 
 :run
 echo 起動しています。はじめての起動は、必要なものをダウンロードするので数分かかります…
-uv run --extra screen guide-launch %*
+uv run --extra screen --extra ear guide-launch %*
 if errorlevel 1 pause
 exit /b
 

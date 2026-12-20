@@ -134,6 +134,14 @@ FIELDS: tuple[Field, ...] = (
         "ほかの機器からつなぐときは必ず決めます。目・Mod・ダッシュボードにも同じものを渡します",
         kind="secret",
     ),
+    Field(
+        "GUIDE_HTTPS",
+        "HTTPS でも待つ(自己署名の証明書)",
+        "つなぎ方",
+        "スマホのブラウザでマイクを使うときに。起動のたびに証明書を作り、ポート 8766 で待ちます。"
+        "初めて開くとブラウザが警告するので「詳細」から進みます",
+        kind="check",
+    ),
     Field("GUIDE_PORT", "ポート", "つなぎ方", placeholder="8765", advanced=True),
     Field(
         "GUIDE_HUB_URL",
@@ -190,6 +198,52 @@ FIELDS: tuple[Field, ...] = (
         "声",
         "VOICEVOX 以外の互換エンジンを使うときだけ(AivisSpeech は http://127.0.0.1:10101)",
         placeholder="http://127.0.0.1:50021",
+        advanced=True,
+    ),
+    Field(
+        "GUIDE_EAR_KEY",
+        "押して話すキー",
+        "耳",
+        "押しているあいだ、マイクの声をAIに届けます。ゲームで使っていないキーにします"
+        "(キーはゲームにもそのまま届きます)。選ぶと下の「声で話しかける」も使うになります",
+        kind="select",
+        options=(
+            ("", "使わない"),
+            ("rctrl", "右Ctrl"),
+            ("ralt", "右Alt"),
+            ("mouse4", "マウスの戻るボタン"),
+            ("mouse5", "マウスの進むボタン"),
+            ("capslock", "CapsLock"),
+            ("f9", "F9"),
+        ),
+    ),
+    Field(
+        "GUIDE_STT_MODEL",
+        "声を文字にするモデル",
+        "耳",
+        "OpenRouter のモデル名。話すAIと同じAPIキーを使います",
+        placeholder="deepgram/nova-3",
+    ),
+    Field(
+        "GUIDE_STT_KEYTERMS",
+        "聞き取ってほしい言葉",
+        "耳",
+        "ゲームの固有名詞などをカンマ区切りで(例 メカニズム,エンドフィールド)。対応するモデルだけ",
+    ),
+    Field(
+        "GUIDE_EAR_DEVICE",
+        "マイク",
+        "耳",
+        "空ならふだん使うマイク。番号は guide-ear --list-devices で調べられます",
+        advanced=True,
+    ),
+    Field(
+        "GUIDE_STT",
+        "声の聞き取り",
+        "耳",
+        "「自動」はAPIキーがあれば聞き取ります",
+        kind="select",
+        options=(("", "自動"), ("off", "聞き取らない")),
         advanced=True,
     ),
     Field(

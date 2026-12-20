@@ -7,6 +7,7 @@ GUIDE の神経(ハブ)には、WebSocket でつないだプログラムが「�
 | 感覚器 | `sense: true` | 送る: `game.log` | ゲームのMod、ログやAPIを読むツール |
 | 目 | `eye: {"label": "..."}` | 送る: `screen.frame` / 受ける: `capture.request` | キャプチャボードやカメラで撮ったゲーム機の画面 |
 | 口 | `mouth: true` | 受ける: `tts.play` `tts.stop` `state.changed` / 送る: `tts.done` | スマホのアバター、PCのスピーカー |
+| 耳 | `ear: true` | 送る: `ptt.down` `ptt.up` と音(バイナリ) / 受ける: `stt.final` | 押して話すキーとマイク、スマホのボタン |
 | 返事の表示 | `say: true` | 受ける: `tts.play`(文字だけ) | ゲーム内のチャット欄、オーバーレイ |
 | ツール | `tools: [...]` | 受ける: `tool.call` / 送る: `tool.result` | 攻略Wikiを引く、タイマー、ゲーム内の値を調べる |
 
@@ -138,6 +139,24 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
 - `state.changed` には状態ストアの変わった部分が届きます(アバターの表情などに使えます)
 - 口が2つ以上つながっているときは、最後に名乗った1つだけがしゃべります(声が重ならないように)。名乗らずに `/ws/mouth` につないだものは、名乗った口が無いときの口になります
 - 同梱の口 `guide-mouth`(VOICEVOX 互換エンジンで読み上げてPCで鳴らす、[src/guide/mouth/main.py](../src/guide/mouth/main.py))と、ブラウザで開く口のページ([src/guide/hub/static/mouth.html](../src/guide/hub/static/mouth.html)、神経の `/mouth`)が実例です。どちらも声は神経の `/api/tts` でも作れます
+
+## 耳: 声で話しかける(ptt.down → 音 → ptt.up → stt.final)
+
+耳は声を自分で文字にしません。押して話しているあいだの音を神経に送り、神経が文字にします(APIキーは神経だけが持つ)。
+
+```json
+→ {"type": "ptt.down", "payload": {"origin": "ptt", "audio": {"rate": 16000}}}
+→ (バイナリ) PCM 16bit リトルエンディアン、モノラル、16000Hz を 50〜100ms ずつ
+→ {"type": "ptt.up", "payload": {"origin": "ptt"}}
+← {"type": "stt.final", "payload": {"text": "鉄はどこで掘れる?", "lang": "ja", "audio_sec": 2.1}}
+```
+
+- 音は同じWSにバイナリのメッセージで送ります。封筒には入れません(記録が膨らむので)。神経は `audio` の付いた `ptt.down` から `ptt.up` までの音を1つの発話としてためます(最長60秒)
+- `ptt.down` が届くと、神経は話している口を止めます。押してすぐ、まだ音が無くても送ります
+- 押す直前の 0.3 秒ほどと、離した直後の 0.3 秒ほども送ると、語頭と語尾が切れにくくなります(`guide-ear` はそうしています)
+- 神経は聞き取った結果の `stt.final` を、話した耳にも返します。`text` が空のときは聞き取れなかったときで、`error`(聞き取りの係の失敗)か `skipped: "too_short"`(0.3秒未満)が付きます
+- 押したまま切れたら、神経がそこまでの音で聞き取ります
+- Python の `Plugin` は `on_heard` を付けると耳を名乗り、`ptt_down()`・`audio(pcm)`・`ptt_up()` で送れます。実例は [src/guide/ear/main.py](../src/guide/ear/main.py) と、口のページの「押しているあいだ話す」ボタンです
 
 ## 返事の表示(say)
 
