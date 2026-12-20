@@ -693,3 +693,22 @@ async def test_small_change_like_a_select_badge_counts() -> None:
     assert outcome.status == "done"
     assert len(hand.calls) == 1  # 小さな変化でも手が確かめた
     assert "1手中1手が期待どおり" in planner.prompt(1)
+
+
+async def test_small_change_doubted_by_the_hand_keeps_going() -> None:
+    # 安い手は選択の印を見落としがち。画面が切り替わっていなければ計画を続け、頭に確かめさせる
+    badge = picture((160, 40, 20), (40, 40, 52, 48))
+    screen = game()
+    screen.current = "off"
+    screen.screens["badge"] = badge
+    screen.moves = {"off": [(R_ITEM, "badge")], "badge": [(R_SWITCH, "on")]}
+    planner = ScriptedAsker(
+        [plan(tap("C3", "品物", "SELECT の印が付く"), tap("B8", "スイッチ")), end("done")]
+    )
+    hand = checker({"ok": False, "risky": False, "note": "選択されていない"}, ok())
+    outcome = await operator(screen, planner, hand).run()
+    assert outcome.status == "done"
+    assert len(screen.clicks) == 2  # 2手目も押した
+    assert "2手中2手が期待どおり" in planner.prompt(1)
+    assert "自信を持てなかった" in planner.prompt(1)
+    assert "選択されていない" in planner.prompt(1)

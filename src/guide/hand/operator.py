@@ -500,6 +500,9 @@ class Limits:
     touched: float = 0.0005
     """押す前と後で変わった画素の割合がこれ以上なら、手のモデルに期待どおりか確かめさせる。
     これ未満なら「画面が変わらなかった」としてモデルを呼ばずに頭へ返す。"""
+    small: float = 0.03
+    """変わった画素の割合がこれ未満(画面が切り替わっていない)なら、手が「期待どおりでない」と
+    言っても計画を続ける。本当に進んだかは次の計画で頭が確かめる。"""
     human_timeout: float = 180.0
     """試しで本人が押すのを待つ秒数。"""
     settle_timeout: float = 6.0
@@ -612,14 +615,25 @@ class Operator:
 
             done = 0
             note = "計画を終えた"
+            unsure: list[str] = []
             for i, step in enumerate(plan.steps, 1):
                 if self._steps >= self.limits.max_steps:
                     return "max_steps", f"{self.limits.max_steps}手で終わらなかった"
                 self._check_cost()
-                ok, image, note = await self._act(image, grid, step, i, len(plan.steps))
+                ok, image, said = await self._act(image, grid, step, i, len(plan.steps))
                 if not ok:
+                    note = said
                     break
+                if said:
+                    unsure.append(f"{i}手目: {said}")
                 done += 1
+            if done == len(plan.steps):
+                note = "計画を終えた"
+            if unsure:
+                note += (
+                    "。小さな変化しかなく手が自信を持てなかった手(今回の画面で確かめて): "
+                    + " / ".join(unsure)
+                )
             self._history.append(
                 f"計画{self._plans}({plan.screen}): {plan.describe(grid)} → "
                 f"{len(plan.steps)}手中{done}手が期待どおり。{note}"
@@ -857,9 +871,16 @@ class Operator:
         ok, risky, note, cost = await self._check(before, after, what, step.expect)
         record["cost"] += cost or 0.0
         record["check"] = {"ok": ok, "risky": risky, "note": note}
-        self._log(before, record | {"ok": ok})
         if risky:
+            self._log(before, record | {"ok": False})
             raise _Stop("risky", f"取り消せない画面が出たので止めた: {note}")
+        if not ok and ratio < self.limits.small:
+            # 選択の印のような小さな変化を、安い手はよく見落とす。画面が切り替わっていない
+            # (ダイアログも出ていない)なら計画を続け、本当に選べたかは次の計画で頭が確かめる
+            record["unsure"] = True
+            self._log(before, record | {"ok": True})
+            return True, after, f"「{step.target}」は {note or '期待どおりか分からない'}"
+        self._log(before, record | {"ok": ok})
         return ok, after, note if not ok else ""
 
     async def _mark(self, spots: list[tuple[float, float]], label: str) -> None:
