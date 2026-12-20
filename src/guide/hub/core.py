@@ -49,9 +49,20 @@ class Hub:
         self._clients[component] = sender
         self._emit({"kind": "component", "component": component, "status": "connected"})
 
-    def disconnect(self, component: str) -> None:
+    def disconnect(
+        self, component: str, *, sender: Sender | None = None, left: bool = False
+    ) -> None:
+        """切れた。sender を渡すと、その接続がまだ今のものであるときだけ外す
+        (同じ名前でつなぎ直した新しい接続を、古い接続の後始末で消さないため)。
+
+        left=True は自分から閉じた(ブラウザのページを閉じた等)。ダッシュボードは図から消す。
+        False は切れた(落ちた・ネットワーク)で、赤く残す。
+        """
+        if sender is not None and self._clients.get(component) is not sender:
+            return
         if self._clients.pop(component, None) is not None:
-            self._emit({"kind": "component", "component": component, "status": "disconnected"})
+            status = "left" if left else "disconnected"
+            self._emit({"kind": "component", "component": component, "status": status})
         if self.plugins.forget(component) is not None:
             self._emit({"kind": "plugin", "component": component, "status": "gone"})
 

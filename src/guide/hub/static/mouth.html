@@ -63,7 +63,9 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const component = "mouth-web-" + Math.random().toString(36).slice(2, 8);
+// ブラウザごとに同じ名前でつなぐ(読み込み直しても図に増えないように)
+const component = localStorage.getItem("guide.mouth.id") ||
+  (() => { const id = "mouth-web-" + Math.random().toString(36).slice(2, 8); localStorage.setItem("guide.mouth.id", id); return id; })();
 const audio = new Audio();
 audio.preload = "auto";
 
@@ -217,7 +219,7 @@ $("start").onclick = async () => {
 $("stopAll").onclick = () => {
   running = false;
   if (current) current.abort.abort();
-  if (ws) ws.close();
+  if (ws) ws.close(1000);
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   setStatus("止まっています", "");
   $("start").hidden = false;

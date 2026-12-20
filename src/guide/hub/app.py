@@ -46,6 +46,8 @@ class DebugPublish(BaseModel):
     payload: dict[str, Any] = {}
 
 
+GRACEFUL_CLOSE = frozenset({1000, 1001})
+"""自分から閉じた(正常終了・ページを閉じた)ときのWSの閉じ方。落ちたときは 1006 など。"""
 TTS_MAX_TEXT = 1000
 """/api/tts で1回に声にできる文字数。"""
 
@@ -279,6 +281,7 @@ def create_app(
             await websocket.send_text(env.model_dump_json())
 
         hub.connect(component, send)
+        left = False
         try:
             while True:
                 raw = await websocket.receive_text()
@@ -306,11 +309,11 @@ def create_app(
                     if isinstance(g, dict) and cast(dict[str, Any], g).get("id"):
                         conn_game = str(cast(dict[str, Any], g)["id"])
                 await hub.publish(env)
-        except WebSocketDisconnect:
-            pass
+        except WebSocketDisconnect as e:
+            left = e.code in GRACEFUL_CLOSE
         finally:
             with contextlib.suppress(Exception):
-                hub.disconnect(component)
+                hub.disconnect(component, sender=send, left=left)
 
     return app
 

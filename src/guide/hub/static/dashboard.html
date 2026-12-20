@@ -351,7 +351,8 @@ function onEvent(ev) {
     renderComps(); return;
   }
   if (ev.kind === "component") {
-    comps.set(ev.component, {...(comps.get(ev.component) || {}), on: ev.status === "connected"});
+    if (ev.status === "left") comps.delete(ev.component);  // 自分から閉じたものは図から消す
+    else comps.set(ev.component, {...(comps.get(ev.component) || {}), on: ev.status === "connected"});
     renderComps(); drawNet(); return;
   }
   if (ev.kind === "envelope") {

@@ -138,3 +138,37 @@ def test_no_debugger_component_without_debug() -> None:
         snap.pop("usage")
         assert snap == {"kind": "snapshot", "components": [], "plugins": [], "sessions": []}
         assert hub.components == frozenset()
+
+
+async def test_disconnect_left_and_stale_sender() -> None:
+    hub = Hub()
+    seen: list[dict[str, Any]] = []
+    hub.add_tap(seen.append)
+
+    async def old(e: Envelope) -> None:
+        pass
+
+    async def new(e: Envelope) -> None:
+        pass
+
+    hub.connect("mouth-web-a", old)
+    hub.connect("mouth-web-a", new)  # 同じ名前でつなぎ直した
+    hub.disconnect("mouth-web-a", sender=old)  # 古い接続の後始末では外さない
+    assert "mouth-web-a" in hub.components
+    hub.disconnect("mouth-web-a", sender=new, left=True)
+    assert "mouth-web-a" not in hub.components
+    assert [e.get("status") for e in seen] == ["connected", "connected", "left"]
+
+
+def test_websocket_graceful_close_is_left() -> None:
+    hub = Hub()
+    seen: list[dict[str, Any]] = []
+    hub.add_tap(seen.append)
+    c = TestClient(create_app(hub))
+    with c.websocket_connect("/ws/mouth-web-b") as ws:
+        ws.close(1000)
+    with c.websocket_connect("/ws/eye") as ws:
+        ws.close(1011)
+    statuses = [(e["component"], e["status"]) for e in seen if e["kind"] == "component"]
+    assert ("mouth-web-b", "left") in statuses
+    assert ("eye", "disconnected") in statuses
