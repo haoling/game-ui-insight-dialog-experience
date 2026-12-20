@@ -20,22 +20,30 @@ import sys
 from collections.abc import Sequence
 
 from guide.dotenv import load_dotenv
+from guide.mouth.hubtts import HubTts, http_base
 from guide.mouth.player import Player, SilentPlayer, default_player
 from guide.mouth.text import chunks
-from guide.mouth.voicevox import DEFAULT_URL, EngineError, Voice, VoicevoxEngine
+from guide.mouth.voicevox import (
+    DEFAULT_URL,
+    EngineError,
+    Synthesizer,
+    Voice,
+    VoicevoxEngine,
+    voice_from_env,
+)
 from guide.plugin import Plugin
 
 log = logging.getLogger("guide.mouth")
 
 COMPONENT = "mouth"
-DEFAULT_SPEAKER = 3
-"""VOICEVOX のずんだもん(ノーマル)。AivisSpeech などでは番号が違うので --list-speakers で探す。"""
+HUB_ENGINE = "hub"
+"""--engine hub: 声は神経に作ってもらう(VOICEVOX は神経から届く所に1つあればよい)。"""
 
 
 class Mouth:
     """読み上げ1つぶんを受け持つ。同時に鳴らすのは1つだけ。"""
 
-    def __init__(self, plugin: Plugin, engine: VoicevoxEngine, voice: Voice, player: Player):
+    def __init__(self, plugin: Plugin, engine: Synthesizer, voice: Voice, player: Player):
         self.plugin = plugin
         self.engine = engine
         self.voice = voice
@@ -96,17 +104,9 @@ class Mouth:
                     await pending
 
 
-def _float_env(name: str, default: float) -> float:
-    raw = os.environ.get(name, "").strip()
-    try:
-        return float(raw) if raw else default
-    except ValueError:
-        log.warning("%s=%r は数ではないので %s を使います", name, raw, default)
-        return default
-
-
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="guide-mouth", description="頭の返事を声で読み上げる口")
+    v = voice_from_env(os.environ)
     p.add_argument("--hub", default=os.environ.get("GUIDE_HUB_URL", "ws://127.0.0.1:8765"))
     p.add_argument("--session", default=os.environ.get("GUIDE_SESSION", "main"))
     p.add_argument(
@@ -117,25 +117,28 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--engine",
         default=os.environ.get("GUIDE_TTS_URL") or DEFAULT_URL,
-        help=f"VOICEVOX 互換エンジンのアドレス(GUIDE_TTS_URL、既定 {DEFAULT_URL})",
+        help=(
+            f"VOICEVOX 互換エンジンのアドレス(GUIDE_TTS_URL、既定 {DEFAULT_URL})。"
+            f"{HUB_ENGINE} と書くと神経に声を作ってもらう(このPCに VOICEVOX が要らない)"
+        ),
     )
     p.add_argument(
         "--speaker",
         type=int,
-        default=int(_float_env("GUIDE_TTS_SPEAKER", DEFAULT_SPEAKER)),
+        default=v.speaker,
         help="声の番号(GUIDE_TTS_SPEAKER)。--list-speakers で一覧",
     )
-    p.add_argument("--speed", type=float, default=_float_env("GUIDE_TTS_SPEED", 1.0))
-    p.add_argument("--pitch", type=float, default=_float_env("GUIDE_TTS_PITCH", 0.0))
-    p.add_argument("--intonation", type=float, default=_float_env("GUIDE_TTS_INTONATION", 1.0))
-    p.add_argument("--volume", type=float, default=_float_env("GUIDE_TTS_VOLUME", 1.0))
+    p.add_argument("--speed", type=float, default=v.speed)
+    p.add_argument("--pitch", type=float, default=v.pitch)
+    p.add_argument("--intonation", type=float, default=v.intonation)
+    p.add_argument("--volume", type=float, default=v.volume)
     p.add_argument("--list-speakers", action="store_true", help="声の番号を一覧して終わる")
     p.add_argument("--say", help="神経につながず、この文だけ読んで終わる(試し用)")
     p.add_argument("--silent", action="store_true", help="鳴らさない(長さぶん待つだけ。試し用)")
     return p.parse_args(argv)
 
 
-async def _list_speakers(engine: VoicevoxEngine) -> int:
+async def _list_speakers(engine: Synthesizer) -> int:
     try:
         speakers = await engine.speakers()
     except EngineError as e:
@@ -146,7 +149,7 @@ async def _list_speakers(engine: VoicevoxEngine) -> int:
     return 0
 
 
-async def _check(engine: VoicevoxEngine, speaker: int) -> None:
+async def _check(engine: Synthesizer, speaker: int) -> None:
     """起動時に、エンジンと声の番号を確かめてログに出す(だめでも口は名乗る)。"""
     try:
         speakers = dict(await engine.speakers())
@@ -164,7 +167,11 @@ async def _check(engine: VoicevoxEngine, speaker: int) -> None:
 
 
 async def run(args: argparse.Namespace) -> int:
-    engine = VoicevoxEngine(args.engine)
+    engine: Synthesizer
+    if args.engine == HUB_ENGINE:
+        engine = HubTts(http_base(args.hub), token=args.token)
+    else:
+        engine = VoicevoxEngine(args.engine)
     try:
         if args.list_speakers:
             return await _list_speakers(engine)
