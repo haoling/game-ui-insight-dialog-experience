@@ -254,7 +254,7 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 
 ## 手の試作(本人のChromeのゲームを撮る・押す)
 
-ブラウザやゲームを操作する「手」の、AIを入れる前の試作です。いつもの Chrome に [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)(Microsoft)を入れておくと、`guide-hand` がその拡張を通してつなぎ、渡したタブのゲーム画面(いちばん大きい `canvas`)を見つけます。DMM のブラウザゲームのように、ゲームが別ドメインの iframe の中にあっても届きます。まだ神経にはつながりません。
+ブラウザやゲームを操作する「手」の試作です。いつもの Chrome に [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)(Microsoft)を入れておくと、`guide-hand` がその拡張を通してつなぎ、渡したタブのゲーム画面(いちばん大きい `canvas`)を見つけます。DMM のブラウザゲームのように、ゲームが別ドメインの iframe の中にあっても届きます。まだ神経にはつながりません。
 
 ```sh
 uv sync --extra hand
@@ -263,6 +263,8 @@ uv run guide-hand shot --out game.jpg         # ゲーム画面だけを撮る
 uv run guide-hand click 0.5 0.5 --out a.jpg   # 真ん中を押して、1秒後の画面を保存
 uv run guide-hand watch --every 2 --count 15  # 描画が続いているか(タブを裏にして試す)
 uv run guide-hand record --out routine        # 本人が押すたびに、場所と前後の画面を残す
+uv run guide-hand run "ログインボーナスを受け取る" --dry-run              # AIが1手目を決めるだけ
+uv run guide-hand run "ログインボーナスを受け取る" --examples routine     # AIが押して進める
 ```
 
 - 起動すると Chrome に接続画面が出るので、ゲームのタブを選んで許可します。拡張のトークン(拡張のアイコン → Manage clients)を `GUIDE_HAND_EXTENSION_TOKEN` に入れると許可を省けますが、そのときは新しい空のタブから始まるので `--open <URL>` と組み合わせます。トークンは `.env` に置き、リポジトリには入れないでください
@@ -270,6 +272,9 @@ uv run guide-hand record --out routine        # 本人が押すたびに、場�
 - `--background` で、タブを手前に出さずにつなぎます。タブを切り替えても、ウィンドウを後ろに回しても撮れますが、ウィンドウを最小化すると Chrome が描画を止めるので撮れません
 - 表示や記録には URL の `?` 以降を出しません(DMM の iframe には認証の値が入っているため)
 - `record` は `routine/steps.jsonl`(1行1手: 押した場所と前後の画像のファイル名)と `meta.json` を書きます。Enter で終わります
+- `run` は操作係(AI)が「画面を撮る → 次に押す場所と理由を決める → 押す → 画面が落ち着くまで待つ」を、目的を果たすかつまるまでくり返します。決まった台本はなく、`--examples` に `record` のフォルダを渡すと、いまの画面に似た場面で本人が押した場所を見本として見せます。モデルは `GUIDE_HAND_MODEL`(画像を読めるもの。空なら `GUIDE_OBSERVER_MODEL`)、接続先とキーは頭と同じです
+  - 止まるのは、目的を果たした / 続けられない / 課金・購入・ガチャなど取り消せない画面(押さずに止まる) / 押しても画面が変わらないことが3回続いた / `--max-steps`(既定40手)か `--max-cost`(既定 $0.30)に達した とき。Ctrl+C か Enter でいつでも止まります
+  - 1手ごとの画面・判断・実費・かかった時間を `runs/<日時>/steps.jsonl` と画像に残します(モデル選びの材料)
 - 多くのオンラインゲームは規約で自動操作を禁じています。試すゲームの規約は自分で確かめてください
 
 ## ダッシュボード

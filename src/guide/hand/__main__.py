@@ -1,6 +1,6 @@
 """手の試作: ``guide-hand``。本人のChromeのゲーム画面を調べる・撮る・押す・クリックを記録する。
 
-まだ神経にはつながない(操作係のAIも無い)。実機で次のことを確かめるための道具:
+まだ神経にはつながない。実機で次のことを確かめるための道具:
 - Playwright の拡張で、いつもの Chrome の別ドメインの iframe の中までつなげるか
 - タブが裏や隠れたウィンドウにあっても撮れるか・押せるか(``watch`` / ``--background``)
 - 本人のクリックを「手順書」の素として記録できるか(``record``)
@@ -12,6 +12,8 @@
     uv run guide-hand click 0.5 0.5          # ゲーム画面の真ん中を押す(割合で指定)
     uv run guide-hand watch --every 2 --count 15   # 2秒おきに撮って、描画が止まっていないか見る
     uv run guide-hand record --out routine   # 本人が押すたびに、場所と前後の画面を残す
+    uv run guide-hand run "ログインボーナスを受け取る" --dry-run   # AIが1手目を決めるだけ(押さない)
+    uv run guide-hand run "ログインボーナスを受け取る" --examples routine   # AIが押して進める
 
 設定(引数か環境変数。起動したフォルダの .env も読む):
 - ``--token`` / GUIDE_HAND_EXTENSION_TOKEN: 拡張のトークン(拡張のアイコン→Manage clients)。
@@ -20,6 +22,8 @@
 - ``--url`` / GUIDE_HAND_URL: 渡されたタブのうち、URL にこの文字を含むものを使う
 - ``--open URL``: 使うタブでこの URL を開く
 - ``--background``: タブを手前に出さない
+- GUIDE_HAND_MODEL: ``run`` で押す場所を決めるVLM(空なら GUIDE_OBSERVER_MODEL)。
+  接続先とキーは頭と同じ(GUIDE_HEAD_BASE_URL、GUIDE_HEAD_API_KEY)
 """
 
 from __future__ import annotations
@@ -78,6 +82,20 @@ def _parser() -> argparse.ArgumentParser:
     rec.add_argument("--out", type=Path, default=Path("routine"))
     rec.add_argument("--after", type=float, default=1.0, help="押してから後の画面を撮るまでの秒数")
     rec.add_argument("--every", type=float, default=0.5, help="押す前の画面を撮り直す間隔(秒)")
+    run = sub.add_parser("run", help="目的を渡すと、AIが画面を見て押して進める")
+    run.add_argument("goal", help="目的(例: ログインボーナスを受け取る)")
+    run.add_argument(
+        "--examples",
+        type=Path,
+        action="append",
+        default=[],
+        help="本人の記録(record のフォルダ)。似た画面で押した場所を見本に見せる。複数可",
+    )
+    run.add_argument("--max-steps", type=int, default=40)
+    run.add_argument("--max-cost", type=float, default=0.30, help="実費の上限(ドル)")
+    run.add_argument("--dry-run", action="store_true", help="1手目を決めるだけで押さない")
+    run.add_argument("--log-dir", type=Path, default=Path("runs"), help="1回ごとの記録の置き場")
+    run.add_argument("--model", default=None, help="GUIDE_HAND_MODEL の代わり")
     return p
 
 
@@ -143,6 +161,8 @@ async def _run(args: argparse.Namespace) -> int:
                 await _watch(game, page, args)
             elif args.command == "record":
                 await _record(game, args, ClickRecorder)
+            elif args.command == "run":
+                return await _operate(game, args)
             return 0
         finally:
             with contextlib.suppress(Exception):
@@ -196,6 +216,61 @@ async def _record(game: Any, args: argparse.Namespace, recorder_cls: Any) -> Non
     waiter.add_done_callback(lambda _f: loop.call_soon_threadsafe(stop.set))
     await recorder.run(stop)
     print(f"{recorder.steps} 手を記録しました: {args.out / 'steps.jsonl'}")
+
+
+async def _operate(game: Any, args: argparse.Namespace) -> int:
+    from datetime import datetime
+
+    from guide.hand.operator import Limits, Operator, load_examples, operator_head
+
+    head = operator_head(os.environ, model=args.model)
+    if head is None:
+        print("GUIDE_HAND_MODEL(か GUIDE_OBSERVER_MODEL)に画像を読めるモデルを書いてください")
+        return 2
+    examples = [e for folder in args.examples for e in load_examples(folder)]
+    log_dir = args.log_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
+
+    def show(step: dict[str, Any]) -> None:
+        where = (
+            f" ({step['x']:.2f}, {step['y']:.2f}) {step['target']}"
+            if step["action"] == "tap"
+            else ""
+        )
+        cost = f" ${step['cost']:.4f}" if isinstance(step.get("cost"), int | float) else ""
+        print(
+            f"  {step['step']:3d}手目: [{step['screen']}] {step['action']}{where}"
+            f"  … {step['reason']}  ({step['ms']}ms{cost})"
+        )
+
+    operator = Operator(
+        screen=game,
+        asker=head,
+        goal=args.goal,
+        examples=examples,
+        limits=Limits(max_steps=args.max_steps, max_cost=args.max_cost),
+        dry_run=args.dry_run,
+        log_dir=log_dir,
+        on_step=show,
+    )
+    print(f"操作係: {head.model}  見本 {len(examples)} 枚  記録 {log_dir}")
+    print("止めるときは Ctrl+C か Enter")
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(operator.run())
+    with contextlib.suppress(NotImplementedError):
+        loop.add_signal_handler(signal.SIGINT, task.cancel)
+    waiter = loop.run_in_executor(None, sys.stdin.readline)
+    waiter.add_done_callback(lambda _f: loop.call_soon_threadsafe(task.cancel))
+    try:
+        outcome = await task
+    except asyncio.CancelledError:
+        print("止めました(本人の操作)")
+        return 130
+    print(
+        f"結果: {outcome.status} … {outcome.message}\n"
+        f"{outcome.steps} 手 / ${outcome.cost:.4f} / {outcome.seconds:.0f}秒"
+        f" / 記録 {outcome.log_dir}"
+    )
+    return 0 if outcome.status in ("done", "dry_run") else 1
 
 
 def main(argv: Sequence[str] | None = None) -> None:
