@@ -51,6 +51,7 @@ PLAN_SCHEMA: dict[str, Any] = {
         "situation": {"type": "string"},
         "risky": {"type": "boolean"},
         "status": {"type": "string", "enum": ["plan", "ask", "done", "stop"]},
+        "progress": {"type": "string", "enum": ["advanced", "retry"]},
         "question": {"type": "string"},
         "ask_by": {"type": "string", "enum": ["point", "text"]},
         "steps": {
@@ -119,8 +120,10 @@ PLANNER_PROMPT = """\
   左上から順に並べる。売り切れ・選択済み・押せない物は入れない
 - 灰色・暗い・薄いボタンは、まだ押せない状態のことが多い。押す前に必要な操作
   (品物を選ぶ、チェックを入れるなど)を探す
-- 「これまで」に、手が予定外と言った手や、押しても変わらなかった手があれば、同じ計画を
-  くり返さず別のやり方を考える
+- progress: 「これまで」の最後の計画で、目的に近づいたかを今回の画面で確かめて書く。
+  手が「期待どおりでない」と言っていても、今回の画面で実際に進んでいれば(選べている、
+  画面が進んだなど) advanced、進んでいなければ retry。最初の計画は advanced
+- 「これまで」に、本当に進まなかった手(retry)があれば、同じ計画をくり返さず別のやり方を考える
 - 本物のお金を払う、有償の石(課金で買う通貨)を使う、ガチャを引く、アカウントや設定を
   変える画面・手では、risky を true にして status を stop にする
 - ゲーム内で稼ぐ通貨(ゴールドなど)での買い物は、目的がそれを頼んでいるときだけ計画してよい。
@@ -140,7 +143,7 @@ PLANNER_PROMPT = """\
 
 JSONで答える:
 {"screen": "何の画面か", "situation": "いまの状態(ONになっている、灰色のボタンがある等)",
- "risky": false, "status": "plan",
+ "risky": false, "status": "plan", "progress": "advanced",
  "steps": [{"action": "tap", "target": "...", "cell": "M8", "expect": "..."}],
  "reason": "この計画にした理由"}
 """
@@ -393,6 +396,8 @@ class Plan:
     """答えの形がおかしかったとき、その中身(聞き直しに使う)。"""
     question: str = ""
     ask_by: str = "text"
+    progress: str = "advanced"
+    """直前の計画で目的に近づいたか(頭の判断)。advanced / retry。"""
 
     @classmethod
     def parse(cls, text: str, grid: Grid) -> Plan:
@@ -456,6 +461,7 @@ class Plan:
             problem=problem,
             question=question,
             ask_by=ask_by,
+            progress="retry" if str(d.get("progress") or "") == "retry" else "advanced",
         )
 
     def describe(self, grid: Grid) -> str:
@@ -569,11 +575,23 @@ class Operator:
         width, height = _size(image)
         grid = Grid.for_size(width, height)
         idle = 0
+        doubted = False
+        """直前の計画で、手が「期待どおりでない」と言ったか。進んだかどうかは頭が決める。"""
         while True:
             if self._plans >= self.limits.max_plans:
                 return "max_plans", f"{self.limits.max_plans}回計画しても終わらなかった"
             self._check_cost()
             plan = await self._plan(image, grid)
+            if doubted:
+                # 手の見立てより、新しい画面を見た頭の判断を信じる(はおりんの案)。
+                # 頭が「進んでいた」と言えば失敗の連続はそこで切れる
+                if plan.progress == "advanced":
+                    idle = 0
+                    self._history[-1] += "(頭が新しい画面で確かめたら、実際は進んでいた)"
+                else:
+                    idle += 1
+                if idle >= self.limits.stuck_after:
+                    return "stuck", f"頭が「進んでいない」と判断した計画が{idle}回続いた"
             if plan.risky:
                 return "risky", f"取り消せない画面なので止めた: {plan.screen}"
             if plan.status == "ask":
@@ -585,7 +603,6 @@ class Operator:
             if self.dry_run and self.human is None:
                 return "dry_run", "試し(--dry-run)なので最初の計画で止めた"
 
-            planned_on = image
             done = 0
             note = "計画を終えた"
             for i, step in enumerate(plan.steps, 1):
@@ -600,12 +617,9 @@ class Operator:
                 f"計画{self._plans}({plan.screen}): {plan.describe(grid)} → "
                 f"{len(plan.steps)}手中{done}手が期待どおり。{note}"
             )
-            # 手が「期待どおり」と言えなくても、画面が動いていれば進んでいるとみなす
-            # (手の見落としで、進んでいるのに止まらないように)
-            moved = changed_ratio(planned_on, image) >= self.limits.touched
-            idle = 0 if done or moved else idle + 1
-            if idle >= self.limits.stuck_after:
-                return "stuck", f"進まない計画が{idle}回続いた: {note}"
+            doubted = done < len(plan.steps)
+            if not doubted:
+                idle = 0
 
     async def _learn(self, plan: Plan, grid: Grid) -> bytes:
         """本人に聞いて、答えをメモと「これまで」に残す。聞けなければ止まる。"""

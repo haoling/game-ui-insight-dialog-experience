@@ -303,10 +303,29 @@ async def test_risky_screen_found_by_the_hand_stops() -> None:
 
 async def test_stuck_after_plans_that_do_nothing() -> None:
     screen = game()
-    planner = ScriptedAsker([plan(tap("A1"))])
+    # 頭が新しい画面を見て「進んでいない(retry)」と言うのが3回続いたら止まる
+    planner = ScriptedAsker([plan(tap("A1")), plan(tap("A1")) | {"progress": "retry"}])
     outcome = await operator(screen, planner, limits=Limits(stuck_after=3)).run()
     assert outcome.status == "stuck"
     assert len(screen.clicks) == 3
+
+
+async def test_head_overrules_the_hand_when_it_did_advance() -> None:
+    # 手は毎回「期待どおりでない」と言うが、頭は新しい画面で「進んでいた」と判断する
+    screen = game()
+    screen.moves = {
+        "home": [(R_DIG, "off")],
+        "off": [(R_SWITCH, "on")],
+        "on": [(R_ITEM, "selected")],
+    }
+    planner = ScriptedAsker(
+        [plan(tap("M8"), tap("B8")), plan(tap("B8"), tap("C3")), plan(tap("C3")), end("done")]
+    )
+    hand = checker({"ok": False, "risky": False, "note": "よく分からない"})
+    outcome = await operator(screen, planner, hand, limits=Limits(stuck_after=2)).run()
+    assert outcome.status == "done"
+    assert screen.current == "selected"
+    assert "実際は進んでいた" in planner.prompt(2)
 
 
 async def test_limits_on_plans_steps_and_cost() -> None:
