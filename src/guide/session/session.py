@@ -144,6 +144,12 @@ def to_input(env: Envelope, now: float) -> Input | None:
             # 頼まれた見張りが満たされた。プレイヤーに約束したことなので必ず伝える(promised)
             data = {k: p.get(k) for k in ("watch_id", "asked", "condition", "values", "repeat")}
             return GameEvent(kind="watch", now=now, data={**data, "promised": True})
+        case "task.done":
+            # 時間のかかるツール(調べもの・操作など)が終わった。頼まれた仕事なので必ず伝える
+            keys = ("task_id", "name", "asked", "ok", "result", "error")
+            data = {k: p[k] for k in keys if k in p}
+            data["task_id"] = data.get("task_id") or env.correlation_id or env.id
+            return GameEvent(kind="task", now=now, data={**data, "promised": True})
         case "screen.classified":
             return ScreenClassified(
                 scene=str(p.get("scene", "")),

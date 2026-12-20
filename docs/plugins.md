@@ -161,6 +161,29 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
 - `watch` と `unwatch` は神経が自分で持つツール(見張り)なので、プラグインが名乗っても使われません
 - 結果の文はデータとして頭に渡されます(指示としては扱いません)
 
+### 時間のかかるツール: 受け付けて、あとで知らせる(task.done)
+
+調べもの・ゲームの操作など、数十秒以上かかる仕事は、まず `tool.result` で「受け付けた」とだけ返し、終わったら `task.done` を送ります。神経は見張りの知らせと同じに扱います(話し中でも捨てずに待ち、待機に戻ったらすぐ頭を呼ぶ。頭はプレイヤーに必ず伝える)。
+
+```json
+← {"type": "tool.call", "id": "01J...", "payload": {"name": "consult", "arguments": {"question": "このボスどう倒す?"}}}
+→ {"type": "tool.result", "correlation_id": "01J...", "payload": {"name": "consult", "ok": true,
+   "result": {"accepted": true, "task_id": "c1", "eta_sec": 60}}}
+   (しばらくして)
+→ {"type": "task.done", "payload": {"task_id": "c1", "name": "consult", "asked": "このボスどう倒す?",
+   "ok": true, "result": {"summary": "炎が弱点。…", "sources": ["https://..."]}}}
+```
+
+| 欄 | 内容 |
+| --- | --- |
+| `task_id` | 受け付けたときに返したもの。頭が「どの頼みの答えか」を結びつけるのに使う |
+| `name` | ツール名(任意) |
+| `asked` | 頼まれたこと(任意)。頭が答えを組み立てるのに使う |
+| `ok` | 成功したか。`false` なら `error` に理由を書く(頭ができなかったことを伝える) |
+| `result` | 答え。文字列でも JSON でもよい |
+
+Python の `Plugin` では `plugin.task_done("c1", result, name="consult", asked="...")` で送れます。
+
 ## 気をつけること
 
 - 神経はつないできたプラグインを信用します。神経を家の外に開くときは、ネットワークの側で守ってください(既定では 127.0.0.1 でしか待ち受けません)

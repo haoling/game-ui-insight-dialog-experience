@@ -208,6 +208,33 @@ class Plugin:
             payload["data"] = data
         self._put({"type": "game.log", "payload": payload})
 
+    def task_done(
+        self,
+        task_id: str,
+        result: Any = None,
+        *,
+        name: str = "",
+        asked: str = "",
+        ok: bool = True,
+        error: str = "",
+    ) -> None:
+        """時間のかかるツールの仕事が終わったことを知らせる(task.done)。
+
+        ツールはまず tool.result で「受け付けた」と task_id を返しておき、終わったらこれを呼ぶ。
+        神経は見張りの知らせと同じく、話し中でも捨てずに頭を呼び、頭は必ずプレイヤーに伝える。
+        asked は頼まれたこと(頭がプレイヤーへの答えを組み立てるのに使う)。
+        """
+        payload: dict[str, Any] = {"task_id": task_id, "ok": ok}
+        if name:
+            payload["name"] = name
+        if asked:
+            payload["asked"] = asked
+        if ok:
+            payload["result"] = result
+        else:
+            payload["error"] = error or "失敗"
+        self._put({"type": "task.done", "payload": payload})
+
     def frame(self, image: str, reason: str = "change") -> None:
         """目のフレームを送る。image は ``data:image/jpeg;base64,...``(幅1280px程度に縮めて)。
 

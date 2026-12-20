@@ -351,3 +351,42 @@ async def test_a_head_that_never_answers_does_not_leave_the_turn_thinking() -> N
     assert "答えなかった" in reply[0].payload["error"]
     assert mgr.sessions["main"].state.phase is Phase.IDLE
     await mgr.aclose()
+
+
+# ---- あとで答える仕事(task.done) -----------------------------------------
+
+
+def task_done(**payload) -> Envelope:
+    return Envelope(type="task.done", source="consult@plugin", session_id="main", payload=payload)
+
+
+async def test_a_finished_task_calls_the_head_and_must_be_told() -> None:
+    head = FakeHead(replies=[head_says("弱点は炎だって")])
+    hub = Hub()
+    mgr = SessionManager(hub, head, clock=lambda: 100.0)
+    await hub.publish(
+        task_done(task_id="t1", name="consult", asked="ボスの倒し方", ok=True, result="炎が弱点")
+    )
+    await mgr.wait_idle()
+    assert len(head.calls) == 1
+    prompt = head.calls[0][-1]["content"]
+    assert "ゲームのイベント: task" in prompt
+    assert "炎が弱点" in prompt
+    assert "あとで答えると引き受けていた仕事" in prompt
+    assert "見張り(kind=watch" not in prompt
+    await mgr.aclose()
+
+
+async def test_a_failed_task_is_told_too() -> None:
+    # 話し中に届いたときは見張りと同じ promised の扱い(上の test_promised_event_*)
+    head = FakeHead(replies=[head_says("調べてみるね"), head_says("ごめん、調べられなかった")])
+    hub = Hub()
+    mgr = SessionManager(hub, head, clock=lambda: 100.0)
+    await say(hub, mgr, "このボスどう倒すの")
+    await hub.publish(task_done(task_id="t1", ok=False, error="検索できなかった"))
+    await mgr.wait_idle()
+    assert len(head.calls) == 2
+    prompt = head.calls[1][-1]["content"]
+    assert "検索できなかった" in prompt
+    assert "できなかったことと理由を伝える" in prompt
+    await mgr.aclose()

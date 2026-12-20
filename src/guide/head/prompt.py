@@ -23,7 +23,7 @@ from typing import Any, cast
 from guide.games import same_game
 from guide.hub.plugins import ToolSpec
 from guide.state import StateStore
-from guide.turn import InvokeHead
+from guide.turn import GameEvent, InvokeHead
 
 
 def _load(name: str) -> str:
@@ -68,7 +68,10 @@ def tools_text(tools: Sequence[ToolSpec]) -> str:
         "# 使えるツール(プラグイン)",
         '使うときは tool_calls に {"name": "ツール名", "arguments": "引数のJSON文字列"} を入れる。'
         "結果は待たずに会話を続け、あとのターンの「届いた結果」で受け取る。"
-        "同じツールを結果が届く前にくり返し呼ばない。",
+        "同じツールを結果が届く前にくり返し呼ばない。"
+        "時間のかかるツールは結果に「受け付けた」(accepted と task_id)だけを返し、"
+        "終わるとゲームのイベント kind=task で答えが届く。受け付けたら、少し待ってほしいと"
+        "プレイヤーにひとこと伝える。",
     ]
     for t in sorted(tools, key=lambda t: t.name):
         params = json.dumps(t.parameters, ensure_ascii=False, sort_keys=True)
@@ -203,15 +206,14 @@ def current_text(store: StateStore, cmd: InvokeHead, pace: str | None = None) ->
                     "観察係が見た様子をもとに必ず答える(speak を true にする)。"
                 )
             elif any(ev.data.get("promised") for ev in cmd.events):
-                lines.append(_PROMISED)
+                lines += _promised_lines(cmd.events)
             else:
                 lines.append("自分から話すかどうかを決める。話さないなら speak を false にする。")
     if cmd.trigger != "event" and cmd.events:
         lines.append("")
         lines.append("# 同じ頃に届いたゲームのイベント")
         lines += [f"- {ev.kind} {_dump(ev.data)}" for ev in cmd.events]
-        if any(ev.data.get("promised") for ev in cmd.events):
-            lines.append(_PROMISED)
+        lines += _promised_lines(cmd.events)
     if cmd.results:
         lines.append("")
         lines.append("# 届いた結果")
@@ -220,11 +222,27 @@ def current_text(store: StateStore, cmd: InvokeHead, pace: str | None = None) ->
     return "\n".join(lines)
 
 
-_PROMISED = (
+_PROMISED_WATCH = (
     "プレイヤーに頼まれていた見張り(kind=watch、promised)の条件が満たされた。"
     "頼まれたこと(asked)を踏まえて、条件が満たされたことを必ずプレイヤーに伝える"
     "(speak を true にする)。"
 )
+_PROMISED_TASK = (
+    "あとで答えると引き受けていた仕事(kind=task、promised)が終わった。"
+    "頼まれたこと(asked)への答えとして、結果(result)の要点を必ずプレイヤーに伝える"
+    "(speak を true にする)。失敗(ok=false)なら、できなかったことと理由を伝える。"
+)
+
+
+def _promised_lines(events: Sequence[GameEvent]) -> list[str]:
+    """約束していたイベント(見張り・あとで答える仕事)を必ず伝えるように、という指示。"""
+    kinds = {ev.kind for ev in events if ev.data.get("promised")}
+    out: list[str] = []
+    if kinds - {"task"}:
+        out.append(_PROMISED_WATCH)
+    if "task" in kinds:
+        out.append(_PROMISED_TASK)
+    return out
 
 
 def situation_text(store: StateStore, cmd: InvokeHead, pace: str | None = None) -> str:

@@ -43,6 +43,7 @@ EventType = Literal[
     "plugin.hello",
     "tool.call",
     "tool.result",
+    "task.done",
     "watch.changed",
     "watch.fired",
     "pace.changed",
