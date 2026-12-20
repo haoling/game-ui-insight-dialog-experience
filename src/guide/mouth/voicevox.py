@@ -76,8 +76,14 @@ class VoicevoxEngine:
             s = await self._client.post("/synthesis", params={"speaker": voice.speaker}, json=query)
             s.raise_for_status()
         except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            hint = (
+                f"(声の番号 {voice.speaker} がこのエンジンに無いようです。声を選び直してください)"
+                if code in (404, 422)
+                else ""
+            )
             raise EngineError(
-                f"{self.url} が {e.response.status_code} を返しました: {e.response.text[:200]}"
+                f"{self.url} が {code} を返しました{hint}: {e.response.text[:200]}"
             ) from e
         except httpx.HTTPError as e:
             raise EngineError(f"{self.url} につながりません({e!r})") from e
