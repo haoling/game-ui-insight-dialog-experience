@@ -239,7 +239,7 @@ def grounder_from_env(
     return Grounder(asker, style)
 
 
-def _vlm(env: Mapping[str, str], name: str, label: str) -> Any:
+def _vlm(env: Mapping[str, str], name: str, label: str, reasoning: str | None = None) -> Any:
     from guide.head.client import DEFAULT_BASE_URL, OpenAICompatHead
 
     return OpenAICompatHead(
@@ -248,7 +248,8 @@ def _vlm(env: Mapping[str, str], name: str, label: str) -> Any:
         model=name,
         name=label,
         role="hand",
-        timeout=60.0,
+        timeout=90.0,
+        reasoning=reasoning,
     )
 
 
@@ -261,10 +262,15 @@ def operator_head(env: Mapping[str, str], *, model: str | None = None) -> Any:
 def planner_head(env: Mapping[str, str], *, model: str | None = None) -> Any:
     """頭(計画する賢いVLM)。GUIDE_HAND_PLANNER_MODEL、無ければ GUIDE の頭と同じ GUIDE_HEAD_MODEL。
 
-    どちらも無ければ None(手のモデルが兼ねる)。
+    どちらも無ければ None(手のモデルが兼ねる)。考える量は GUIDE_HAND_PLANNER_REASONING
+    (none / minimal / low / medium / high、既定 low。default でモデルの既定のまま)。
     """
     name = model or env.get("GUIDE_HAND_PLANNER_MODEL") or env.get("GUIDE_HEAD_MODEL")
-    return _vlm(env, name, "hand-plan") if name else None
+    # 1画面の計画に深い思考は要らない。既定の考える量だと1回50秒・$0.08かかった
+    effort = env.get("GUIDE_HAND_PLANNER_REASONING", "low").strip().lower() or None
+    if effort in ("off", "default"):
+        effort = None
+    return _vlm(env, name, "hand-plan", effort) if name else None
 
 
 # ---- 画像の小道具 ----

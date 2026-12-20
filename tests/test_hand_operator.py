@@ -600,3 +600,13 @@ def test_planner_defaults_to_the_guide_head_model() -> None:
     )
     env = {"GUIDE_HEAD_MODEL": "a", "GUIDE_HAND_PLANNER_MODEL": "b"}
     assert planner_head(env).model == "b"
+
+
+def test_planner_thinks_little_by_default() -> None:
+    assert planner_head({"GUIDE_HEAD_MODEL": "m"}).reasoning == "low"
+    env = {"GUIDE_HEAD_MODEL": "m", "GUIDE_HAND_PLANNER_REASONING": "minimal"}
+    assert planner_head(env).reasoning == "minimal"
+    assert (
+        planner_head({"GUIDE_HEAD_MODEL": "m", "GUIDE_HAND_PLANNER_REASONING": "default"}).reasoning
+        is None
+    )
