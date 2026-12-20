@@ -191,6 +191,32 @@ async def test_click_uses_canvas_ratio(page: Page) -> None:
     assert await _game_frame_clicks(page) == [[568, 320], [284, 480]]
 
 
+async def test_click_lands_right_after_a_shot(page: Page) -> None:
+    # Chromium は一部を切り抜いて撮らせた後、別ドメインの iframe へのクリックがずれる。
+    # 撮ってすぐ押しても正しい場所に入ること
+    game = await find_canvas(page)
+    assert game is not None
+    await game.shot()
+    await game.click(0.5, 0.5)
+    await game.shot()
+    await game.click(0.25, 0.75)
+    assert await _game_frame_clicks(page) == [[568, 320], [284, 480]]
+
+
+def test_crop_jpeg_scales_css_box_to_device_pixels() -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from guide.hand.browser import crop_jpeg
+
+    buf = BytesIO()
+    Image.new("RGB", (1000, 500), "white").save(buf, "PNG")
+    out = crop_jpeg(buf.getvalue(), Box(x=40, y=20, width=200, height=100), css_width=800)
+    with Image.open(BytesIO(out)) as img:
+        assert img.size == (250, 125)  # 拡大率 125%
+
+
 async def test_shot_is_only_the_game(page: Page) -> None:
     game = await find_canvas(page)
     assert game is not None

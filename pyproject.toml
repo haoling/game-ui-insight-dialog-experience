@@ -24,6 +24,7 @@ hand = [
     # 本人のChromeを操作する手。拡張経由の接続(extension://)は 1.66 から。
     # ブラウザ全体に触れる部品なので、版は固定して上げるときに中身を確かめる
     "playwright==1.66.0",
+    "pillow>=10.4",
 ]
 
 [project.scripts]

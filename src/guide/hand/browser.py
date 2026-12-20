@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import logging
 from collections.abc import Callable
@@ -71,6 +72,24 @@ class Box:
     def normalize(self, px: float, py: float) -> tuple[float, float]:
         """ページ座標を、この枠に対する割合にする(枠の外なら0〜1の外になる)。"""
         return (px - self.x) / self.width, (py - self.y) / self.height
+
+
+def crop_jpeg(image: bytes, box: Box, *, css_width: float, quality: int = 85) -> bytes:
+    """表示領域全体の画像から box(CSSピクセル)を切り抜いて JPEG にする。
+
+    画像は端末の画素(Windows の拡大率 125% なら CSS の1.25倍)なので、css_width との比で合わせる。
+    """
+    from PIL import Image
+
+    with Image.open(io.BytesIO(image)) as img:
+        ratio = img.width / css_width if css_width > 0 else 1.0
+        left = max(0, round(box.x * ratio))
+        top = max(0, round(box.y * ratio))
+        right = min(img.width, round((box.x + box.width) * ratio))
+        bottom = min(img.height, round((box.y + box.height) * ratio))
+        out = io.BytesIO()
+        img.crop((left, top, right, bottom)).convert("RGB").save(out, "JPEG", quality=quality)
+        return out.getvalue()
 
 
 def connect_headers(*, token: str | None, background: bool) -> dict[str, str]:
@@ -169,19 +188,18 @@ class GameCanvas:
     async def shot(self, *, quality: int = 85) -> bytes:
         """ゲーム画面だけを JPEG で撮る(ほかのタブやデスクトップは写らない)。
 
-        要素のスクショ(``locator.screenshot``)は使わない。あれは画面外まで撮れるように
-        Chrome の描画領域を一瞬広げる(captureBeyondViewport)ので、撮るたびに本人の
-        画面がちらつく。ここでは見えている範囲をゲームの枠で切り抜くだけにして、
+        見えている範囲を丸ごと撮って、ゲームの枠を手元で切り抜く。Chrome に枠だけを撮らせる
+        やり方は2つとも使わない:
+        - 要素のスクショ(``locator.screenshot``)は画面外まで撮れるように描画領域を一瞬広げる
+          (captureBeyondViewport)ので、撮るたびに本人の画面がちらつく
+        - 一部を切り抜いて撮らせる(clip)と、その後しばらく別ドメインの iframe に入る
+          クリックの位置がずれる(Chromium で再現。押す手には致命的)
         カーソルを隠すためのスタイルも全フレームに差し込まない(caret="initial")。
         """
         box = (await self.refresh()).box
-        return await self.page.screenshot(
-            type="jpeg",
-            quality=quality,
-            clip={"x": box.x, "y": box.y, "width": box.width, "height": box.height},
-            animations="allow",
-            caret="initial",
-        )
+        raw = await self.page.screenshot(type="png", animations="allow", caret="initial")
+        css_width = cast(float, await self.page.evaluate("window.innerWidth"))
+        return crop_jpeg(raw, box, css_width=css_width, quality=quality)
 
     async def click(self, nx: float, ny: float) -> tuple[float, float]:
         """割合で指定した場所を押す。押したページ座標を返す。"""
