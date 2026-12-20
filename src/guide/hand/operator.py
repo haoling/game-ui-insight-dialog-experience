@@ -585,6 +585,7 @@ class Operator:
             if self.dry_run and self.human is None:
                 return "dry_run", "試し(--dry-run)なので最初の計画で止めた"
 
+            planned_on = image
             done = 0
             note = "計画を終えた"
             for i, step in enumerate(plan.steps, 1):
@@ -599,7 +600,10 @@ class Operator:
                 f"計画{self._plans}({plan.screen}): {plan.describe(grid)} → "
                 f"{len(plan.steps)}手中{done}手が期待どおり。{note}"
             )
-            idle = 0 if done else idle + 1
+            # 手が「期待どおり」と言えなくても、画面が動いていれば進んでいるとみなす
+            # (手の見落としで、進んでいるのに止まらないように)
+            moved = changed_ratio(planned_on, image) >= self.limits.touched
+            idle = 0 if done or moved else idle + 1
             if idle >= self.limits.stuck_after:
                 return "stuck", f"進まない計画が{idle}回続いた: {note}"
 
