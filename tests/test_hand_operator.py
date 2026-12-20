@@ -610,3 +610,23 @@ def test_planner_thinks_little_by_default() -> None:
         planner_head({"GUIDE_HEAD_MODEL": "m", "GUIDE_HAND_PLANNER_REASONING": "default"}).reasoning
         is None
     )
+
+
+async def test_small_change_like_a_select_badge_counts() -> None:
+    from guide.hand.operator import changed_ratio
+
+    badge = picture((160, 40, 20), (40, 40, 52, 48))  # 12x8 画素の小さな印
+    assert difference(thumbnail(SHOP_OFF), thumbnail(badge)) < 0.01  # 平均の差では埋もれる
+    assert changed_ratio(SHOP_OFF, badge) > 0.0005
+    assert changed_ratio(SHOP_OFF, SHOP_OFF) == 0
+
+    screen = game()
+    screen.current = "off"
+    screen.screens["badge"] = badge
+    screen.moves = {"off": [(R_ITEM, "badge")]}
+    planner = ScriptedAsker([plan(tap("C3", "品物", "SELECT の印が付く")), end("done")])
+    hand = checker()
+    outcome = await operator(screen, planner, hand).run()
+    assert outcome.status == "done"
+    assert len(hand.calls) == 1  # 小さな変化でも手が確かめた
+    assert "1手中1手が期待どおり" in planner.prompt(1)

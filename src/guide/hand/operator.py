@@ -291,6 +291,18 @@ def difference(a: Sequence[int], b: Sequence[int]) -> float:
     return sum(abs(x - y) for x, y in zip(a, b, strict=True)) / (255 * len(a))
 
 
+def changed_ratio(a: bytes, b: bytes, size: tuple[int, int] = (320, 180), level: int = 24) -> float:
+    """2枚の画面で、はっきり変わった画素の割合(0〜1)。小さな印や数字の変化も拾う。"""
+    from PIL import Image, ImageChops
+
+    with Image.open(io.BytesIO(a)) as ia, Image.open(io.BytesIO(b)) as ib:
+        ga = ia.convert("L").resize(size)
+        gb = ib.convert("L").resize(size)
+    diff = ImageChops.difference(ga, gb)
+    hist = diff.histogram()
+    return sum(hist[level:]) / (size[0] * size[1])
+
+
 def mark_point(image: bytes, x: float, y: float) -> bytes:
     """(x, y) に赤い丸を描いた JPEG。"""
     from PIL import Image, ImageDraw
@@ -471,7 +483,10 @@ class Limits:
     stuck_after: int = 3
     """何も進まない計画(1手目から予定外・場所が見つからない)がこの回数続いたら止まる。"""
     changed: float = 0.01
-    """これより違えば「画面が変わった」とみなす。"""
+    """縮小画像の平均の差がこれより大きければ「画面が動いている」(落ち着くのを待つ)。"""
+    touched: float = 0.0005
+    """押す前と後で変わった画素の割合がこれ以上なら、手のモデルに期待どおりか確かめさせる。
+    これ未満なら「画面が変わらなかった」としてモデルを呼ばずに頭へ返す。"""
     human_timeout: float = 180.0
     """試しで本人が押すのを待つ秒数。"""
     settle_timeout: float = 6.0
@@ -738,7 +753,6 @@ class Operator:
         """計画の1手を実行して確かめる。(期待どおりか, 実行後の画面, 頭へのひとこと)"""
         self._steps += 1
         before = await self.screen.shot()
-        thumb = thumbnail(before)
         width, height = _size(before)
         label = grid.label(*step.cell)
         record: dict[str, Any] = {
@@ -800,8 +814,12 @@ class Operator:
             await self.screen.click(*point)
 
         after = await self._settle()
-        changed = difference(thumbnail(after), thumb) >= self.limits.changed
+        # 品物の「SELECT」印のような小さな変化は、縮小画像の平均の差では埋もれる。
+        # 変わった画素の割合で見て、少しでも変わっていれば手のモデルに確かめさせる
+        ratio = changed_ratio(before, after)
+        changed = ratio >= self.limits.touched
         record["changed"] = changed
+        record["change"] = round(ratio, 5)
         if not changed:
             note = "画面が変わらなかった(まだ押せない状態かもしれない)"
             self._log(before, record | {"ok": False, "note": note})
