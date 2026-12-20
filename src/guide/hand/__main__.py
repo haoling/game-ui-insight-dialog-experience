@@ -12,7 +12,7 @@
     uv run guide-hand click 0.5 0.5          # ゲーム画面の真ん中を押す(割合で指定)
     uv run guide-hand watch --every 2 --count 15   # 2秒おきに撮って、描画が止まっていないか見る
     uv run guide-hand record --out routine   # 本人が押すたびに、場所と前後の画面を残す
-    uv run guide-hand run "ログインボーナスを受け取る" --dry-run   # AIが「〜を押して」と指示し本人が押す
+    uv run guide-hand run "ログインボーナスを受け取る" --dry-run  # AIが指示し本人が押す
     uv run guide-hand run "ログインボーナスを受け取る" --examples routine   # AIが押して進める
 
 設定(引数か環境変数。起動したフォルダの .env も読む):
