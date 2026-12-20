@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from guide.head import Head, PromptLayers
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
+from guide.hub.plugins import component_of
 from guide.observe import Asker, Budget, CapturePolicy
 from guide.pace import PaceConfig
 from guide.protocol import Envelope
@@ -82,6 +83,10 @@ class SessionManager:
 
     async def _route(self, env: Envelope) -> None:
         self.get(env.session_id, env.game).inbox.put_nowait(env)
+        if env.type == "plugin.hello" and _names_mouth(env):
+            # 口はどのセッションの返事も読むので、全部のセッションの読み残しを見る
+            for s in list(self.sessions.values()):
+                await s.replay_unspoken(component_of(env.source))
 
     async def wait_idle(self) -> None:
         # 処理中に別セッションへ封筒が流れることもあるので、全部静かになるまで繰り返す
@@ -100,3 +105,8 @@ class SessionManager:
         for s in list(self.sessions.values()):
             await s.aclose()
         self.sessions.clear()
+
+
+def _names_mouth(env: Envelope) -> bool:
+    provides = env.payload.get("provides")
+    return isinstance(provides, dict) and bool(cast(dict[str, Any], provides).get("mouth"))

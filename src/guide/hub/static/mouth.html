@@ -30,6 +30,7 @@
   select { background: var(--line); color: var(--fg); border: 0; border-radius: 8px; padding: 8px; }
   .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .hint { font-size: 13px; color: var(--dim); }
+  label.chk { display: flex; gap: 8px; align-items: flex-start; color: var(--fg); margin-top: 12px; }
   #error { color: var(--warn); font-size: 14px; min-height: 1.2em; }
 </style>
 </head>
@@ -52,12 +53,13 @@
   <input id="speed" type="range" min="0.5" max="2" step="0.05">
   <label for="volume">声の大きさ <span id="volumev"></span></label>
   <input id="volume" type="range" min="0" max="2" step="0.05">
+  <label class="chk"><input type="checkbox" id="keepAlive" checked> 裏に回っても切れにくくする(聞こえないほど小さな音を流し続けます)</label>
   <div class="row">
     <button class="sub" id="test">試しに読む</button>
     <button class="sub" id="reset">設定を戻す</button>
     <button class="sub" id="stopAll">この端末では鳴らさない</button>
   </div>
-  <p class="hint">口が2つ以上つながっているときは、最後につないだものが読み上げます。画面を消すと止まる端末があるので、読み上げ中は画面を点けたままにします。</p>
+  <p class="hint">切れていた間の返事は、1分以内につなぎ直せば読み直します。口が2つ以上つながっているときは、最後につないだものが読み上げます。画面を消すと止まる端末があるので、読み上げ中は画面を点けたままにします。</p>
 </details>
 <script>
 "use strict";
@@ -142,12 +144,12 @@ function done(utt, interrupted, sid) {
   send({type: "tts.done", payload: {utterance_id: utt, interrupted}}, sid);
 }
 
-async function speak(utt, text, sid) {
+async function speak(utt, text, sid, replay) {
   if (current) current.abort.abort();
   const mine = {utt, abort: new AbortController()};
   current = mine;
   showNow(text);
-  addLog(text);
+  addLog(replay ? "(読みそびれた返事)" + text : text);
   $("error").textContent = "";
   let interrupted = false;
   try {
@@ -167,12 +169,16 @@ function stop(utt) {
 
 let session = params.get("session") || "main";
 
+let reconnectTimer = null, hiddenAt = null;
 function connect() {
   if (!running) return;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host +
               "/ws/" + component + "?session=" + encodeURIComponent(session);
   setStatus("つないでいます…", "");
-  ws = new WebSocket(url);
+  const sock = new WebSocket(url);
+  ws = sock;
   ws.onopen = () => {
     retry = 1000;
     setStatus("つながっています", "ok");
@@ -183,18 +189,63 @@ function connect() {
     let env; try { env = JSON.parse(ev.data); } catch (_) { return; }
     if (env.error) { $("error").textContent = "神経に断られました: " + JSON.stringify(env.detail || env.error).slice(0, 200); return; }
     const p = env.payload || {};
-    if (env.type === "tts.play") speak(p.utterance_id, String(p.text || ""), env.session_id);
+    if (env.type === "tts.play") speak(p.utterance_id, String(p.text || ""), env.session_id, !!p.replay);
     else if (env.type === "tts.stop") stop(p.utterance_id);
   };
   ws.onclose = () => {
+    if (ws !== sock) return;  // 自分で捨てた古い接続
     ws = null;
     if (current) current.abort.abort();
     if (!running) return;
     setStatus("切れました。つなぎ直します…", "bad");
-    setTimeout(connect, retry);
+    reconnectTimer = setTimeout(connect, retry);
     retry = Math.min(retry * 2, 30000);
   };
 }
+
+// 裏から戻ったら、待たずにつなぎ直す。長く裏にいたら、見かけは開いていても止まっている
+// ことがある(スマホのブラウザは裏のページの通信を止める)ので、つなぎ直しておく
+function resume() {
+  if (!running) return;
+  const long = hiddenAt !== null && Date.now() - hiddenAt > 30000;
+  hiddenAt = null;
+  if (ws && ws.readyState === WebSocket.OPEN && long) {
+    const old = ws; ws = null; old.close(1000);
+  }
+  retry = 1000;
+  connect();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") hiddenAt = Date.now();
+  else resume();
+});
+window.addEventListener("online", resume);
+window.addEventListener("pageshow", resume);
+
+// 裏に回っても止められにくくするため、聞こえないほど小さな音を流し続ける。
+// スマホのブラウザは、音を鳴らしているページは裏でも止めない(無音だと鳴らしていない扱い)
+const keep = new Audio();
+keep.loop = true;
+function quietNoise() {
+  const rate = 8000, n = rate;  // 1秒
+  const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round((Math.random() * 2 - 1) * 24), true);  // 約 -67dBFS
+  return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+}
+function startKeep() {
+  if (!$("keepAlive").checked) return;
+  if (!keep.src) keep.src = quietNoise();
+  keep.play().catch(() => {});
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = new MediaMetadata({ title: "GUIDE の口", artist: "返事を待っています" });
+  }
+}
+function stopKeep() { keep.pause(); }
 
 async function keepAwake() {
   try { if ("wakeLock" in navigator && running) wakeLock = await navigator.wakeLock.request("screen"); } catch (_) {}
@@ -207,6 +258,7 @@ const SILENCE = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfA
 $("start").onclick = async () => {
   audio.src = SILENCE;
   try { await audio.play(); } catch (_) {}
+  startKeep();
   running = true;
   $("start").hidden = true;
   keepAwake();
@@ -219,6 +271,7 @@ $("start").onclick = async () => {
 
 $("stopAll").onclick = () => {
   running = false;
+  stopKeep();
   if (current) current.abort.abort();
   if (ws) ws.close(1000);
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
@@ -243,6 +296,12 @@ function syncControls() {
 $("speaker").onchange = () => { prefs.speaker = $("speaker").value || undefined; savePrefs(); };
 $("speed").oninput = () => { prefs.speed = $("speed").value; savePrefs(); syncControls(); };
 $("volume").oninput = () => { prefs.volume = $("volume").value; savePrefs(); syncControls(); };
+$("keepAlive").checked = prefs.keepAlive !== false;
+$("keepAlive").onchange = () => {
+  prefs.keepAlive = $("keepAlive").checked; savePrefs();
+  if (!running) return;
+  if (prefs.keepAlive) startKeep(); else stopKeep();
+};
 $("reset").onclick = () => { for (const k of Object.keys(prefs)) delete prefs[k]; savePrefs(); syncControls(); };
 
 (async () => {

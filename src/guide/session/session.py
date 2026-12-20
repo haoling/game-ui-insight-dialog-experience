@@ -97,6 +97,8 @@ HEAD_TIMEOUT_SEC = 60.0
 OpenRouter は待つあいだ空白を送り続けることがあり、HTTPの読み取りタイムアウトでは切れない。
 切れないと思考のまま戻らなくなるので、全体に上限をかける。"""
 HINT_EVENTS = 5
+UNSPOKEN_REPLAY_SEC = 60.0
+"""口が無くて読めなかった返事を、口がつなぎ直したら読み直す猶予(秒)。"""
 HINT_EVENTS_WITHIN_SEC = 120.0
 """観察係に添える、Modやログの最近の出来事(何件、何秒前まで)。"""
 
@@ -254,6 +256,9 @@ class Session:
         self.read_timeout = read_timeout
         self.head_timeout = head_timeout
         self._reads: dict[str, _Read] = {}
+        self._unspoken: tuple[float, int, str, Envelope] | None = None
+        """口が無くて文字だけで返した最後の返事(時刻, 発話, 文, きっかけ)。
+        すぐ口がつなぎ直したら読み直す(スマホのページが裏で切れていた等)。"""
         self._frame_images: dict[str, str] = {}
         """最近のフレームの id → 画像。観察係が「頭に見せたほうがよい」と言ったら頭に回す。"""
         self._head_images: list[tuple[float, str, str]] = []
@@ -406,6 +411,25 @@ class Session:
         if not reduced.notable:
             self._emit_turn(self.state.phase, env, [])
         return reduced.notable
+
+    async def replay_unspoken(self, component: str) -> bool:
+        """口が名乗ったとき、少し前に口が無くて読めなかった返事があれば、その口で読む。
+
+        ターンはもう先に進んでいるので、読み終わりの tts.done はターン制御には効かない
+        (発話の番号が今のものと違うので無視される)。
+        """
+        if self._unspoken is None:
+            return False
+        at, utt, message, cause = self._unspoken
+        self._unspoken = None
+        if self.clock() - at > UNSPOKEN_REPLAY_SEC:
+            return False
+        play = cause.child(
+            "tts.play",
+            NERVE_SOURCE,
+            payload={"utterance_id": utt, "text": message, "replay": True},
+        )
+        return await self.hub.send_to(component, play)
 
     @property
     def mouth(self) -> str:
@@ -705,6 +729,7 @@ class Session:
                     if comp == self.mouth:
                         continue
                     recorded = await self.hub.send_to(comp, play, record=not recorded) or recorded
+                self._unspoken = None if delivered else (self.clock(), utt, message, cause)
                 if not delivered:
                     # 口がつながっていなければ文字だけで返したことにし、すぐ再生完了にする
                     await self.hub.publish(
