@@ -312,7 +312,8 @@ async def test_grounder_far_from_cell_is_not_tapped(tmp_path: Path) -> None:
     outcome = await operator(screen, asker, grounder=ground, log_dir=tmp_path / "r").run()
     assert outcome.status == "stuck"
     assert screen.clicks == []
-    assert "A1で見つけ" in asker.calls[-1][0][1]["content"]
+    plans = [c for c in asker.calls if len(c[0]) > 1]  # 確かめの問い合わせを除く
+    assert "A1で見つけ" in plans[-1][0][1]["content"]
     line = json.loads((tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[0])
     assert line["ground"]["off"] == "A1" and line["x"] is None
 
@@ -376,3 +377,22 @@ async def test_dry_run_stops_when_the_player_does_not_press() -> None:
     human = FakeHuman(screen, [])
     outcome = await operator(screen, ScriptedAsker([tap("H5")]), dry_run=True, human=human).run()
     assert outcome.status == "stop"
+
+
+async def test_grounder_far_from_cell_is_confirmed_by_planner(tmp_path: Path) -> None:
+    # 考える係のマス(A1)の読み違いでも、場所の係が見つけた物を見て「合っている」なら押す
+    screen = game()
+    ground = Grounder(TextAsker(['{"found": true, "x": 160, "y": 90}']), style_for("x", "pixel"))
+    asker = ScriptedAsker([tap("A1"), {"ok": True, "reason": "ボーナスのボタン"}, end("done")])
+    outcome = await operator(screen, asker, grounder=ground, log_dir=tmp_path / "r").run()
+    assert outcome.status == "done"
+    assert screen.clicks == [(0.5, 0.5)]
+    assert len(asker.calls[1][1]) == 1  # 確かめには赤い丸の画像1枚
+    line = json.loads((tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    assert line["ground"]["confirm"]["ok"] is True
+
+
+async def test_unchanged_tap_warns_the_planner() -> None:
+    asker = ScriptedAsker([tap("A1"), end("stop")])
+    await operator(game(), asker).run()
+    assert "まだ押せない状態かもしれない" in asker.calls[1][0][1]["content"]
