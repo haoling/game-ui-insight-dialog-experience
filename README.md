@@ -54,17 +54,21 @@ GUIDE_DEBUG=1 GUIDE_HEAD=openai GUIDE_HEAD_API_KEY=sk-or-... GUIDE_HEAD_MODEL=go
 
 ## Windows でまとめて起動する(ランチャー)
 
-神経・画面の目・Minecraft のログの目・プラグインを、窓1つでまとめて起動できます。Windows ではリポジトリの `guide.cmd` をダブルクリックするだけです(先に [uv](https://docs.astral.sh/uv/) を入れておきます。ほかのOSでは `uv run --extra screen guide-launch`)。
+神経・画面の目・Minecraft のログの目・プラグインを、設定から起動・停止まで画面でまとめて扱えます。
 
-- 何を起動するかは `guide-launch.toml` に書きます。`guide-launch.example.toml` をコピーして、要らないものは `enabled = false` にします。ファイルが無いときは、神経と画面の目(Windowsのとき)と、`.env` に `GUIDE_MINECRAFT_LOG` があれば Minecraft のログの目を起動します
-- APIキーや合言葉は今までどおり `.env` に書きます。ランチャーが読んで、起動するもの全部に渡します
-- 神経が応答してから目やプラグインを起動し、ダッシュボードをブラウザで開きます(`open_dashboard`)。神経を別のPCで動かすなら、神経の行を `enabled = false` にして `.env` に `GUIDE_HUB_URL` を書きます
-- それぞれの出力は名前を付けて1つの窓に出ます。`log_dir` を書けば `<名前>.log` にも残ります
+1. GitHub の「Code → Download ZIP」でこのリポジトリを落として、好きな場所に展開します(git があれば clone でもかまいません)
+2. 展開したフォルダの `guide.cmd` をダブルクリックします。[uv](https://docs.astral.sh/uv/) が入っていなければ、その場で入れるか聞かれます(公式の手順で入れます。Python も uv が用意します)。はじめての起動は必要なものをダウンロードするので数分かかります
+3. ブラウザに「GUIDE ランチャー」の画面が開きます。「設定」でAIのAPIキーやモデル、起動するもの(神経・画面の目・Minecraft のログの目・プラグイン)を選んで「保存」し、「全部起動」を押します
+
+- 画面は `http://127.0.0.1:8760/`(使われていれば次の番号)で、このPCからしか開けません。起動するたびに変わる鍵が付いたアドレスで開くので、閉じてしまったら黒い窓に出ているアドレスを開き直します
+- 「動かす」では、それぞれの状態(動いている・落ちた・起動し直し待ち)と出力が見られ、1つずつ起動・停止・起動し直しができます。神経が動いていれば「ダッシュボードを開く」で会話の画面を開けます
+- 設定は `.env` と `guide-launch.toml` に保存します(手で書いてもかまいません。`.env` の注釈や画面に出ない行は残ります)。動いているものは、起動し直すと新しい設定になります。Windows の環境変数で同じ設定をしていると、そちらが勝ちます(画面にそう出ます)
+- 2回目からは、開くとすぐ前回の設定で起動します(「開いたらすぐ起動する」で切り替え)
 - 落ちたものは、間隔を伸ばしながら(最長60秒)起動し直します
-- Ctrl+C か窓を閉じると全部止まります。神経は最後に止め、状態ストアを閉じてから終わります
-- `guide-launch --list` で、起動するものとコマンドを表示するだけで終わります
+- 画面の「終了」、黒い窓で Ctrl+C、黒い窓を閉じる、のどれでも全部止まります。神経は最後に止め、状態ストアを閉じてから終わります
+- 画面なしで窓だけで動かすなら `guide.cmd --no-ui`(ほかのOSでは `uv run --extra screen guide-launch --no-ui`)。`--list` は起動するコマンドを表示するだけで終わります
 
-プラグインは `command` で起動します。先頭の `python` はランチャーと同じ Python(uv の環境)になり、`{hub}` は神経のアドレスに置き換わります。Python 以外のプラグインも実行ファイルのパスを書けば起動できます。
+プラグインは「プラグインを足す」で、名前とコマンドを書きます。コマンドの先頭の `python` はランチャーと同じ Python(uv の環境)になり、`{hub}` は神経のアドレスに置き換わります。空白を含むパスは `"..."` でくくります。Python 以外のプラグインも実行ファイルのパスを書けば起動できます。`guide-launch.toml` に直接書くなら次の形です(書き方は `guide-launch.example.toml`)。
 
 ```toml
 [[process]]
@@ -256,6 +260,7 @@ uv run pyright         # 型チェック
 | `mods/minecraft-neoforge` | Minecraft のクライアント専用Mod(Java、Gradle) |
 | `src/guide/replay.py` | 記録したJSONLを偽物の頭で流し直す(録画と再生) |
 | `src/guide/launch.py` | 神経・目・プラグインをまとめて起動するランチャー(`guide-launch`、Windows では `guide.cmd`) |
+| `src/guide/launch_ui.py` / `src/guide/static/launch.html` | ランチャーの設定と起動・停止の画面 |
 | `src/guide/cachecheck.py` | 記録したJSONLから、頭のプロンプトキャッシュの効き具合を出す(`uv run python -m guide.cachecheck 記録.jsonl`) |
 
 ### テストの方針

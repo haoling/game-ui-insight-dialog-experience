@@ -1,5 +1,7 @@
 # guide-launch(guide.cmd)で起動するものの一覧。
-# このファイルを guide-launch.toml にコピーして、使うものを書き換えてください。
+# ふだんはランチャーの画面の「設定」から保存すれば、このファイル(guide-launch.toml)ができます。
+# 手で書くなら、このファイルを guide-launch.toml にコピーして、使うものを書き換えてください。
+# (画面から保存すると、ここにある注釈は消えます)
 # guide-launch.toml が無いときは、神経と画面の目(Windowsのとき)と、
 # .env に GUIDE_MINECRAFT_LOG があれば Minecraft のログの目を起動します。
 #
@@ -10,6 +12,9 @@
 
 # 神経が起動したらダッシュボードをブラウザで開く
 open_dashboard = true
+
+# ランチャーを開いたらすぐ起動する(false なら画面の「全部起動」を押すまで待つ)
+# autostart = true
 
 # 書くと、それぞれの出力をこのフォルダの <name>.log にも残す
 # log_dir = "logs"

@@ -2,12 +2,15 @@
 
 Windows ではリポジトリの ``guide.cmd`` をダブルクリックすると、これが動く。
 
-- 何を起動するかは ``guide-launch.toml``(``--config`` / GUIDE_LAUNCH_FILE で別の場所)に書く。
-  無ければ、神経と画面の目(Windowsのとき)と、GUIDE_MINECRAFT_LOG があれば Minecraft のログの目
-- 起動前に ``.env`` を読み、子どもにも同じ環境変数を渡す(GUIDE_TOKEN などを1か所に書けばよい)
+- ブラウザに設定と起動・停止の画面(``guide.launch_ui``)を開く。``--no-ui`` なら窓だけで動く
+- 何を起動するかは ``guide-launch.toml``(``--config`` / GUIDE_LAUNCH_FILE で別の場所)。
+  画面から保存するとこのファイルと ``.env`` に書く。無ければ、神経と画面の目(Windowsのとき)と、
+  GUIDE_MINECRAFT_LOG があれば Minecraft のログの目
+- 起動するたびに ``.env`` を読み直して子どもに渡す(画面で変えた設定は、起動し直せば効く)。
+  ランチャーを起動したときにすでにあった環境変数のほうが勝つ
 - 神経を起動するときは、神経が応答してから(/healthz)ほかを起動する。GUIDE_HUB_URL が無ければ
   その神経のアドレスを子どもに渡す
-- 子どもの出力は名前を前に付けて1つの画面にまとめる。``log_dir`` を書けばファイルにも残す
+- 子どもの出力は名前を前に付けて1つの窓と画面にまとめる。``log_dir`` を書けばファイルにも残す
 - 落ちたものは間隔を伸ばしながら起動し直す(``restart = false`` で起動し直さない)
 - Ctrl+C か窓を閉じると全部止める。Windows では Ctrl+Break を送り(神経はDBを閉じて終わる)、
   止まらなければ数秒後に強制終了する
@@ -21,6 +24,7 @@ import argparse
 import asyncio
 import contextlib
 import importlib.metadata
+import json
 import os
 import signal
 import subprocess
@@ -29,20 +33,31 @@ import time
 import tomllib
 import urllib.request
 import webbrowser
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
-from guide.dotenv import load_dotenv
+from guide.dotenv import parse_dotenv
 
 DEFAULT_CONFIG = "guide-launch.toml"
+DEFAULT_UI_PORT = 8760
 STOP_TIMEOUT = 8.0
 BACKOFF_MAX = 60.0
 STABLE_SEC = 60.0
+LOG_KEEP = 3000
 COLORS = ("36", "32", "35", "33", "34", "96", "92", "95", "93", "94")
 IS_WINDOWS = sys.platform == "win32"
 CREATE_NEW_PROCESS_GROUP = 0x00000200  # subprocess の同名の定数(Windows にしか無い)
+LAUNCH = "launch"
+
+# 画面で名前を出す、このパッケージのコマンド
+BUILTINS: dict[str, str] = {
+    "guide-nerve": "神経(ハブ)",
+    "guide-eye-screen": "画面の目",
+    "guide-eye-minecraft": "Minecraft のログの目",
+}
 
 
 class ConfigError(Exception):
@@ -59,6 +74,8 @@ class ProcessSpec:
     cwd: str | None = None
     restart: bool = True
     is_nerve: bool = False
+    enabled: bool = True
+    run: str | None = None
 
 
 @dataclass
@@ -67,6 +84,11 @@ class LaunchConfig:
     open_dashboard: bool = False
     log_dir: str | None = None
     wait_nerve_sec: float = 30.0
+    autostart: bool = True
+
+    @property
+    def enabled(self) -> list[ProcessSpec]:
+        return [p for p in self.processes if p.enabled]
 
 
 def own_scripts() -> dict[str, str]:
@@ -114,7 +136,7 @@ def parse_config(
     scripts: Mapping[str, str],
     values: Mapping[str, str],
 ) -> LaunchConfig:
-    """TOML を読んだ辞書を LaunchConfig にする。
+    """TOML を読んだ辞書を LaunchConfig にする。``enabled = false`` のものも持っておく(画面用)。
 
     ``values`` は ``{hub}`` などの置き換え。``command`` の先頭の ``python`` はこのPythonにする。
     """
@@ -127,14 +149,14 @@ def parse_config(
         if not isinstance(raw, dict):
             raise ConfigError(f"process の {i + 1} 番目が表になっていません")
         p: dict[str, Any] = raw  # pyright: ignore[reportUnknownVariableType]
-        if p.get("enabled", True) is False:
-            continue
         run = p.get("run")
         name = str(p.get("name") or run or "")
         if not name:
             raise ConfigError(f"process の {i + 1} 番目に name がありません")
         if name in seen:
             raise ConfigError(f"process の名前 {name!r} が重なっています")
+        if name == LAUNCH:
+            raise ConfigError(f"{LAUNCH!r} はランチャー自身の名前なので使えません")
         seen.add(name)
         args = [_expand(a, values) for a in _str_list(p.get("args", []), f"{name} の args")]
         if run is not None and "command" in p:
@@ -169,11 +191,11 @@ def parse_config(
                 cwd=str(cwd) if cwd else None,
                 restart=bool(p.get("restart", True)),
                 is_nerve=run == "guide-nerve",
+                enabled=p.get("enabled", True) is not False,
+                run=run,
             )
         )
-    if not procs:
-        raise ConfigError("起動するものが1つもありません([[process]] を書いてください)")
-    if sum(p.is_nerve for p in procs) > 1:
+    if sum(p.is_nerve and p.enabled for p in procs) > 1:
         raise ConfigError('神経(run = "guide-nerve")は1つだけにしてください')
     log_dir = data.get("log_dir")
     return LaunchConfig(
@@ -181,17 +203,29 @@ def parse_config(
         open_dashboard=bool(data.get("open_dashboard", False)),
         log_dir=str(log_dir) if log_dir else None,
         wait_nerve_sec=float(data.get("wait_nerve_sec", 30.0)),
+        autostart=bool(data.get("autostart", True)),
     )
 
 
 def default_config_data(environ: Mapping[str, str], *, windows: bool) -> dict[str, Any]:
-    """設定ファイルが無いときに起動するもの。"""
-    procs: list[dict[str, Any]] = [{"run": "guide-nerve"}]
-    if windows:
-        procs.append({"run": "guide-eye-screen"})
-    if environ.get("GUIDE_MINECRAFT_LOG"):
-        procs.append({"run": "guide-eye-minecraft"})
-    return {"open_dashboard": windows, "process": procs}
+    """設定ファイルが無いときに起動するもの。画面にはどれも出す(使わないものは enabled = false)。"""
+    return {
+        "process": [
+            {"run": "guide-nerve"},
+            {"run": "guide-eye-screen", "enabled": windows},
+            {"run": "guide-eye-minecraft", "enabled": bool(environ.get("GUIDE_MINECRAFT_LOG"))},
+        ],
+    }
+
+
+def read_config_data(path: Path | None, environ: Mapping[str, str]) -> dict[str, Any]:
+    """設定ファイルの中身(無ければ既定)。"""
+    if path is not None and path.is_file():
+        try:
+            return tomllib.loads(path.read_text(encoding="utf-8-sig"))
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{path} の書き方がおかしいです: {e}") from e
+    return default_config_data(environ, windows=IS_WINDOWS)
 
 
 def load_config(
@@ -199,13 +233,92 @@ def load_config(
 ) -> tuple[LaunchConfig, Path | None]:
     values = {"hub": environ.get("GUIDE_HUB_URL") or hub_url(environ), "python": sys.executable}
     if path is not None and path.is_file():
-        try:
-            data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-        except tomllib.TOMLDecodeError as e:
-            raise ConfigError(f"{path} の書き方がおかしいです: {e}") from e
+        data = read_config_data(path, environ)
         return parse_config(data, scripts=own_scripts(), values=values), path
     data = default_config_data(environ, windows=windows)
     return parse_config(data, scripts=own_scripts(), values=values), None
+
+
+# ---- 設定ファイルを書く(画面から保存したとき) ----
+
+
+def _toml_value(v: object) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int | float):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)
+    if isinstance(v, list):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    if isinstance(v, dict):
+        items = ", ".join(f"{_toml_key(str(k))} = {_toml_value(x)}" for k, x in v.items())  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        return "{ " + items + " }" if items else "{}"
+    raise ConfigError(f"設定ファイルに書けない値です: {v!r}")
+
+
+def _toml_key(k: str) -> str:
+    if k and all(c.isascii() and (c.isalnum() or c in "-_") for c in k):
+        return k
+    return json.dumps(k, ensure_ascii=False)
+
+
+def dump_config(data: Mapping[str, Any]) -> str:
+    """LaunchConfig の元になる辞書を TOML にする(文字列・数・真偽・並び・表だけ)。"""
+    lines = [
+        "# GUIDE ランチャーの設定。ランチャーの画面から保存すると書き直されます",
+        "# (書き方は guide-launch.example.toml)",
+        "",
+    ]
+    for k, v in data.items():
+        if k != "process":
+            lines.append(f"{_toml_key(k)} = {_toml_value(v)}")
+    for proc in data.get("process", []):
+        lines += ["", "[[process]]"]
+        lines += [f"{_toml_key(str(k))} = {_toml_value(v)}" for k, v in proc.items()]
+    return "\n".join(lines) + "\n"
+
+
+def _env_quote(value: str) -> str:
+    if value and not any(c in value for c in " #'\"\t") and value.strip() == value:
+        return value
+    if "'" not in value:
+        return f"'{value}'"  # シングルクォートの中はそのまま(Windows のパスの \ も)
+    return '"' + value.replace('"', '\\"') + '"'
+
+
+def update_dotenv(text: str, updates: Mapping[str, str | None]) -> str:
+    """``.env`` の指定したキーだけ書き換える。None か空は行を消す。ほかの行と注釈は残す。"""
+    out: list[str] = []
+    done: set[str] = set()
+    for line in text.splitlines():
+        key = next(iter(parse_dotenv(line)), None)
+        if key is not None and key in updates:
+            value = updates[key]
+            if key not in done and value:
+                out.append(f"{key}={_env_quote(value)}")
+            done.add(key)
+            continue
+        out.append(line)
+    for key, value in updates.items():
+        if key not in done and value:
+            out.append(f"{key}={_env_quote(value)}")
+    return "\n".join(out) + ("\n" if out else "")
+
+
+def read_dotenv(path: Path) -> dict[str, str]:
+    if not path.is_file():
+        return {}
+    return parse_dotenv(path.read_text(encoding="utf-8-sig"))
+
+
+def child_env(base: Mapping[str, str], env_file: Path) -> dict[str, str]:
+    """子どもに渡す環境変数: ランチャー起動時の環境変数 + .env(起動時の環境変数が勝つ)。"""
+    env = {**read_dotenv(env_file), **base}
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    env.setdefault("GUIDE_HUB_URL", hub_url(env))
+    return env
 
 
 def dashboard_url(environ: Mapping[str, str]) -> str:
@@ -214,78 +327,122 @@ def dashboard_url(environ: Mapping[str, str]) -> str:
     return f"{base}/dashboard" + (f"?token={token}" if token else "")
 
 
-class Output:
-    """子どもの出力に名前を付けて1つの画面にまとめる。"""
+# ---- 出力 ----
 
-    def __init__(self, names: Sequence[str], log_dir: Path | None, stream: TextIO) -> None:
-        self.width = max((len(n) for n in [*names, "launch"]), default=6)
+
+class Output:
+    """子どもの出力に名前を付けて1つの窓にまとめ、画面用に新しいものを取っておく。"""
+
+    def __init__(self, names: Sequence[str], log_dir: Path | None, stream: TextIO | None) -> None:
+        self.width = max((len(n) for n in [*names, LAUNCH]), default=6)
         self.stream = stream
-        self.color = _enable_color(stream)
+        self.color = stream is not None and _enable_color(stream)
         self.colors = {n: COLORS[i % len(COLORS)] for i, n in enumerate(names)}
+        self.log_dir = log_dir
         self.files: dict[str, TextIO] = {}
-        if log_dir is not None:
-            log_dir.mkdir(parents=True, exist_ok=True)
-            for n in names:
-                self.files[n] = (log_dir / f"{n}.log").open("a", encoding="utf-8")
+        self.seq = 0
+        self.recent: deque[tuple[int, str, str]] = deque(maxlen=LOG_KEEP)
 
     def line(self, name: str, text: str) -> None:
-        label = name.ljust(self.width)
-        if self.color:
-            label = f"\x1b[{self.colors.get(name, '1')}m{label}\x1b[0m"
-        with contextlib.suppress(OSError, ValueError):
-            self.stream.write(f"{label} | {text}\n")
-            self.stream.flush()
-        f = self.files.get(name)
+        self.seq += 1
+        self.recent.append((self.seq, name, text))
+        if self.stream is not None:
+            label = name.ljust(self.width)
+            if self.color:
+                label = f"\x1b[{self.colors.get(name, '1')}m{label}\x1b[0m"
+            with contextlib.suppress(OSError, ValueError):
+                self.stream.write(f"{label} | {text}\n")
+                self.stream.flush()
+        f = self._file(name)
         if f is not None:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}\n")
             f.flush()
 
+    def since(self, seq: int) -> list[tuple[int, str, str]]:
+        return [r for r in self.recent if r[0] > seq]
+
+    def _file(self, name: str) -> TextIO | None:
+        if self.log_dir is None:
+            return None
+        if name not in self.files:
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            self.files[name] = (self.log_dir / f"{name}.log").open("a", encoding="utf-8")
+        return self.files[name]
+
     def close(self) -> None:
         for f in self.files.values():
             f.close()
+        self.files.clear()
 
 
 def _enable_color(stream: TextIO) -> bool:
     if os.environ.get("NO_COLOR") or not stream.isatty():
         return False
     if IS_WINDOWS:
-        os.system("")  # pyright: ignore[reportDeprecated] — Windows のコンソールで色の指定(ANSI)を使えるようにする
+        os.system("")  # pyright: ignore[reportDeprecated] — Windows のコンソールで色(ANSI)を有効にする
     return True
+
+
+# ---- 子ども ----
 
 
 class Child:
     """起動した1つ。落ちたら起動し直す。"""
 
-    def __init__(self, spec: ProcessSpec, env: Mapping[str, str], out: Output) -> None:
+    def __init__(
+        self, spec: ProcessSpec, env: Callable[[], Mapping[str, str]], out: Output
+    ) -> None:
         self.spec = spec
-        self.env = {**env, **spec.env}
+        self.env = env
         self.out = out
         self.proc: asyncio.subprocess.Process | None = None
+        self.task: asyncio.Task[None] | None = None
         self.stopping = False
+        self.state = "stopped"  # stopped / running / waiting(起動し直し待ち)/ failed
+        self.last_code: int | None = None
+        self.restarts = 0
+
+    @property
+    def active(self) -> bool:
+        return self.task is not None and not self.task.done()
 
     def say(self, text: str) -> None:
-        self.out.line("launch", f"{self.spec.name}: {text}")
+        self.out.line(LAUNCH, f"{self.spec.name}: {text}")
+
+    def start(self) -> None:
+        if self.active:
+            return
+        self.stopping = False
+        self.task = asyncio.create_task(self.run_forever())
 
     async def run_forever(self) -> None:
         delay = 1.0
-        while not self.stopping:
-            started = time.monotonic()
-            code = await self.run_once()
-            if self.stopping:
-                return
-            if code is None:
-                pass  # 起動できなかった(run_once が理由を出した)
-            elif code == 0:
-                self.say("終わりました")
-            else:
-                self.say(f"落ちました(終了コード {code})")
-            if not self.spec.restart:
-                return
-            if time.monotonic() - started > STABLE_SEC:
-                delay = 1.0
-            self.say(f"{delay:.0f}秒後に起動し直します")
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, BACKOFF_MAX)
+        try:
+            while not self.stopping:
+                started = time.monotonic()
+                code = await self.run_once()
+                self.last_code = code
+                if self.stopping:
+                    return
+                if code is None:
+                    pass  # 起動できなかった(run_once が理由を出した)
+                elif code == 0:
+                    self.say("終わりました")
+                else:
+                    self.say(f"落ちました(終了コード {code})")
+                if not self.spec.restart:
+                    self.state = "stopped" if code == 0 else "failed"
+                    return
+                if time.monotonic() - started > STABLE_SEC:
+                    delay = 1.0
+                self.state = "waiting"
+                self.say(f"{delay:.0f}秒後に起動し直します")
+                await asyncio.sleep(delay)
+                self.restarts += 1
+                delay = min(delay * 2, BACKOFF_MAX)
+        finally:
+            if self.state in ("running", "waiting"):
+                self.state = "stopped"
 
     async def run_once(self) -> int | None:
         kwargs: dict[str, Any] = {}
@@ -300,13 +457,15 @@ class Child:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                env=self.env,
+                env={**self.env(), **self.spec.env},
                 cwd=self.spec.cwd,
                 **kwargs,
             )
         except OSError as e:
             self.say(f"起動できません: {e}")
+            self.state = "failed"
             return None
+        self.state = "running"
         assert self.proc.stdout is not None
         async for raw in self.proc.stdout:
             self.out.line(self.spec.name, raw.decode("utf-8", errors="replace").rstrip("\r\n"))
@@ -315,17 +474,23 @@ class Child:
     async def stop(self) -> None:
         self.stopping = True
         proc = self.proc
-        if proc is None or proc.returncode is not None:
-            return
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.send_signal(signal.CTRL_BREAK_EVENT if IS_WINDOWS else signal.SIGINT)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownArgumentType]
-        try:
-            await asyncio.wait_for(proc.wait(), STOP_TIMEOUT)
-        except TimeoutError:
-            self.say("止まらないので強制終了します")
+        if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, OSError):
-                proc.kill()
-            await proc.wait()
+                proc.send_signal(signal.CTRL_BREAK_EVENT if IS_WINDOWS else signal.SIGINT)  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownArgumentType]
+            try:
+                await asyncio.wait_for(proc.wait(), STOP_TIMEOUT)
+            except TimeoutError:
+                self.say("止まらないので強制終了します")
+                with contextlib.suppress(ProcessLookupError, OSError):
+                    proc.kill()
+                await proc.wait()
+        task = self.task
+        if task is not None and not task.done():
+            # 止まったものの最後の出力を読み切る。起動し直し待ちならここで打ち切る
+            await asyncio.wait([task], timeout=1)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self.state = "stopped"
 
 
 def nerve_healthy(environ: Mapping[str, str], timeout: float = 1.0) -> bool:
@@ -346,56 +511,110 @@ async def wait_nerve(environ: Mapping[str, str], limit: float, alive: Callable[[
     return False
 
 
+class Supervisor:
+    """起動するものをまとめて扱う。画面からも窓からも使う。"""
+
+    def __init__(
+        self,
+        config: LaunchConfig,
+        out: Output,
+        env: Callable[[], Mapping[str, str]],
+    ) -> None:
+        self.out = out
+        self.env = env
+        self.config = config
+        self.children: dict[str, Child] = {}
+        self.lock = asyncio.Lock()
+        self.set_config(config)
+
+    def set_config(self, config: LaunchConfig) -> None:
+        """設定を入れ替える。動いているものはそのまま(次に起動したときから新しい設定)。"""
+        self.config = config
+        self.out.log_dir = Path(config.log_dir) if config.log_dir else None
+        for spec in config.processes:
+            child = self.children.get(spec.name)
+            if child is None:
+                self.children[spec.name] = Child(spec, self.env, self.out)
+            else:
+                child.spec = spec
+        names = {p.name for p in config.processes}
+        for name in list(self.children):
+            if name not in names and not self.children[name].active:
+                del self.children[name]
+
+    @property
+    def any_active(self) -> bool:
+        return any(c.active for c in self.children.values())
+
+    def start(self, name: str) -> None:
+        child = self.children[name]
+        if not child.spec.is_nerve and not child.active:
+            nerve = next((c for c in self.children.values() if c.spec.is_nerve), None)
+            if nerve is not None and nerve.spec.enabled and not nerve.active:
+                child.say("神経が止まっています。神経が起動するまでつながりません")
+        child.start()
+
+    async def start_all(self) -> None:
+        async with self.lock:
+            env = self.env()
+            nerve = next((c for c in self.children.values() if c.spec.is_nerve), None)
+            if nerve is not None and nerve.spec.enabled and not nerve.active:
+                nerve.start()
+                self.out.line(LAUNCH, "神経の起動を待っています…")
+                ok = await wait_nerve(env, self.config.wait_nerve_sec, lambda: nerve.active)
+                if ok:
+                    self.out.line(LAUNCH, f"神経が起動しました: {env['GUIDE_HUB_URL']}")
+                    if self.config.open_dashboard:
+                        with contextlib.suppress(Exception):
+                            webbrowser.open(dashboard_url(env))
+                else:
+                    self.out.line(
+                        LAUNCH,
+                        "神経の応答がありません。ほかは先に起動します(神経が来たらつながります)",
+                    )
+            for c in self.children.values():
+                if c.spec.enabled and not c.spec.is_nerve:
+                    c.start()
+
+    async def stop_all(self) -> None:
+        async with self.lock:
+            # 神経は最後に止める(目やプラグインが「神経が落ちた」と騒がないように)
+            others = [c for c in self.children.values() if not c.spec.is_nerve]
+            await asyncio.gather(*(c.stop() for c in others), return_exceptions=True)
+            nerves = [c for c in self.children.values() if c.spec.is_nerve]
+            await asyncio.gather(*(c.stop() for c in nerves), return_exceptions=True)
+
+    async def wait_all(self) -> None:
+        tasks = [c.task for c in self.children.values() if c.task is not None]
+        if tasks:
+            # gather と違い、ランチャーが止められても子どもの出力を読む処理は打ち切らない
+            await asyncio.wait(tasks)
+
+
 async def launch(config: LaunchConfig, environ: Mapping[str, str], out: Output) -> None:
+    """画面なしで、有効なものを全部起動して、全部終わるか止められるまで待つ。"""
     env = dict(environ)
     env.setdefault("PYTHONUNBUFFERED", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
-    nerve = next((p for p in config.processes if p.is_nerve), None)
-    if nerve is not None:
-        env.setdefault("GUIDE_HUB_URL", hub_url(env))
-    children = [Child(p, env, out) for p in config.processes]
-    tasks: list[asyncio.Task[None]] = []
-    if not IS_WINDOWS:
-        # docker stop / systemd などの SIGTERM でも Ctrl+C と同じく全部止める
-        me = asyncio.current_task()
-        if me is not None:
-            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, me.cancel)
+    env.setdefault("GUIDE_HUB_URL", hub_url(env))
+    sup = Supervisor(config, out, lambda: env)
+    on_sigterm()
     try:
-        rest = children
-        if nerve is not None:
-            first = next(c for c in children if c.spec is nerve)
-            rest = [c for c in children if c is not first]
-            tasks.append(asyncio.create_task(first.run_forever()))
-            out.line("launch", "神経の起動を待っています…")
-            ok = await wait_nerve(env, config.wait_nerve_sec, lambda: not tasks[0].done())
-            if ok:
-                out.line("launch", f"神経が起動しました: {env['GUIDE_HUB_URL']}")
-                if config.open_dashboard:
-                    with contextlib.suppress(Exception):
-                        webbrowser.open(dashboard_url(env))
-            else:
-                out.line(
-                    "launch",
-                    "神経の応答がありません。ほかは先に起動します(神経が来たらつながります)",
-                )
-        tasks += [asyncio.create_task(c.run_forever()) for c in rest]
-        out.line("launch", "止めるときは Ctrl+C を押すか、この窓を閉じます")
-        # gather と違い、ランチャーが止められても子どもの出力を読む処理は打ち切らない
-        await asyncio.wait(tasks)
-        out.line("launch", "起動したものがすべて終わりました")
+        await sup.start_all()
+        out.line(LAUNCH, "止めるときは Ctrl+C を押すか、この窓を閉じます")
+        await sup.wait_all()
+        out.line(LAUNCH, "起動したものがすべて終わりました")
     finally:
-        # 神経は最後に止める(目やプラグインが「神経が落ちた」と騒がないように)
-        others = [c for c in children if not c.spec.is_nerve]
-        await asyncio.gather(*(c.stop() for c in others), return_exceptions=True)
-        await asyncio.gather(
-            *(c.stop() for c in children if c.spec.is_nerve), return_exceptions=True
-        )
-        # 止まったものの最後の出力を読み切る。起動し直し待ちのものはここで打ち切る
-        if tasks:
-            await asyncio.wait(tasks, timeout=1)
-        for t in tasks:
-            t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await sup.stop_all()
+
+
+def on_sigterm() -> None:
+    """docker stop / systemd などの SIGTERM でも Ctrl+C と同じく全部止める。"""
+    if IS_WINDOWS:
+        return
+    me = asyncio.current_task()
+    if me is not None:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, me.cancel)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -408,22 +627,40 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=f"設定ファイル(既定 GUIDE_LAUNCH_FILE か {DEFAULT_CONFIG}。無ければ神経と目)",
     )
     ap.add_argument("--list", action="store_true", help="起動するものを表示するだけで終わる")
+    ap.add_argument("--no-ui", action="store_true", help="設定・起動の画面を出さず、窓だけで動かす")
+    ap.add_argument(
+        "--ui-port",
+        type=int,
+        default=int(os.environ.get("GUIDE_LAUNCH_PORT") or DEFAULT_UI_PORT),
+        help=f"画面のポート(既定 {DEFAULT_UI_PORT}、GUIDE_LAUNCH_PORT)",
+    )
+    ap.add_argument("--no-browser", action="store_true", help="画面をブラウザで開かない")
     args = ap.parse_args(argv)
-    env_file = load_dotenv()
-    path = Path(args.config or os.environ.get("GUIDE_LAUNCH_FILE") or DEFAULT_CONFIG)
+    base_env = dict(os.environ)
+    env_file = Path(base_env.get("GUIDE_ENV_FILE") or ".env")
+    path = Path(args.config or base_env.get("GUIDE_LAUNCH_FILE") or DEFAULT_CONFIG)
     if args.config and not path.is_file():
         print(f"設定ファイルがありません: {path}", file=sys.stderr)
         return 2
+    merged = {**read_dotenv(env_file), **base_env}
     try:
-        config, used = load_config(path, os.environ)
+        config, used = load_config(path, merged)
     except ConfigError as e:
-        print(f"設定ファイルの誤り: {e}", file=sys.stderr)
-        return 2
-    print(f"設定: {used or '既定(guide-launch.toml なし)'}、.env: {env_file or 'なし'}")
+        if args.no_ui or args.list:
+            print(f"設定ファイルの誤り: {e}", file=sys.stderr)
+            return 2
+        print(f"設定ファイルの誤り(画面で直してください): {e}", file=sys.stderr)
+        config, used = LaunchConfig(processes=[], autostart=False), None
+    print(
+        f"設定: {used or '既定(guide-launch.toml なし)'}、.env: "
+        f"{env_file if env_file.is_file() else 'なし'}",
+        flush=True,
+    )
     for p in config.processes:
-        print(f"  {p.name}{'' if p.restart else '(落ちても起動し直さない)'}", flush=True)
+        flags = ("" if p.enabled else "(使わない)") + ("" if p.restart else "(起動し直さない)")
+        print(f"  {p.name}{flags}", flush=True)
     if args.list:
-        for p in config.processes:
+        for p in config.enabled:
             print(f"{p.name}: {subprocess.list2cmdline(p.command)}")
         return 0
     out = Output(
@@ -433,7 +670,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         with contextlib.suppress(KeyboardInterrupt, asyncio.CancelledError):
-            asyncio.run(launch(config, os.environ, out))
+            if args.no_ui:
+                if not config.enabled:
+                    print("起動するものが1つもありません", file=sys.stderr)
+                    return 2
+                asyncio.run(launch(config, merged, out))
+            else:
+                from guide.launch_ui import serve
+
+                asyncio.run(
+                    serve(
+                        out=out,
+                        config=config,
+                        config_path=path,
+                        env_file=env_file,
+                        base_env=base_env,
+                        port=args.ui_port,
+                        open_browser=not args.no_browser,
+                        first_run=used is None and not env_file.is_file(),
+                    )
+                )
     finally:
         out.close()
     print("止めました", flush=True)
