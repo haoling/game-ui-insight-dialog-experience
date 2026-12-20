@@ -6,6 +6,9 @@
 - GUIDE_RECORD_DIR(指定するとイベントをJSONLに記録する)
 - GUIDE_DB(状態ストアのSQLiteファイル。既定 guide.db。Dockerでは /data/guide.db)
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
+- GUIDE_HTTPS(self-signed で、起動のたびに自己署名の証明書を作り HTTPS でも待つ。
+  スマホのブラウザでマイクを使うため。GUIDE_TLS_CERT / GUIDE_TLS_KEY で自分の証明書も使える)
+- GUIDE_HTTPS_PORT(HTTPS のポート。既定は GUIDE_PORT+1 = 8766。HTTP はそのまま待つ)
 - GUIDE_TOKEN(合言葉。設定すると、知っているものだけがつなげる。別のPCからつなぐときに使う)
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
 - GUIDE_STT など耳(声の聞き取り)の設定は guide.ear.stt.stt_from_env を参照
@@ -23,11 +26,13 @@ import contextlib
 import logging
 import os
 import socket
+from collections.abc import Generator, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
 import uvicorn
 
+from guide import tls
 from guide.dotenv import load_dotenv
 from guide.ear.stt import stt_from_env
 from guide.head import PromptLayers, head_from_env
@@ -39,6 +44,7 @@ from guide.observe.config import observe_from_env
 from guide.pace import PaceConfig
 from guide.session import SessionManager
 from guide.statedb import StateDB
+from guide.tls import Cert
 from guide.turn import TurnConfig
 
 DEFAULT_GATHER_SEC = 3.0
@@ -131,6 +137,68 @@ def announce(host: str, port: int, token: str | None) -> None:
         )
 
 
+class SideServer(QuickExitServer):
+    """もう1つの待ち口(HTTPS)。Ctrl+C は本体の uvicorn が受け、止めるときは本体が止める。"""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Generator[None]:
+        yield
+
+
+def https_from_env(
+    host: str, port: int, env: Mapping[str, str] | None = None
+) -> tuple[Cert, int] | None:
+    """HTTPS でも待つなら(証明書, ポート)。"""
+    e = os.environ if env is None else env
+    certfile, keyfile = e.get("GUIDE_TLS_CERT") or "", e.get("GUIDE_TLS_KEY") or ""
+    mode = (e.get("GUIDE_HTTPS") or "").strip().lower()
+    https_port = int(e.get("GUIDE_HTTPS_PORT") or port + 1)
+    if certfile and keyfile:
+        return tls.from_files(certfile, keyfile), https_port
+    if mode in ("", "0", "off", "false", "no"):
+        return None
+    if mode not in ("self-signed", "selfsigned", "1", "on", "true", "yes"):
+        raise ValueError(f"GUIDE_HTTPS must be self-signed or off, got {mode!r}")
+    names = tls.local_names(lan_address() if host not in LOOPBACK else None)
+    if host not in ("0.0.0.0", "::", "", *LOOPBACK):
+        names.append(host)
+    return tls.self_signed(names), https_port
+
+
+def announce_https(host: str, https_port: int, cert: Cert, token: str | None) -> None:
+    shown = "127.0.0.1"
+    if host not in LOOPBACK:
+        shown = host if host not in ("0.0.0.0", "::", "") else (lan_address() or shown)
+    q = "?token=<合言葉>" if token else ""
+    log.info("HTTPS でも待ちます: https://%s:%d/mouth%s(マイクはこちらで)", shown, https_port, q)
+    if cert.names:
+        log.info(
+            "自己署名の証明書を作りました。初めて開くとブラウザが警告するので「詳細」から進みます。"
+            "指紋 SHA-256 %s",
+            cert.fingerprint,
+        )
+
+
+async def serve(http: uvicorn.Server, https: uvicorn.Server | None) -> None:
+    side: asyncio.Task[None] | None = None
+    if https is not None:
+
+        async def run_https() -> None:
+            try:
+                await https.serve()
+            except SystemExit:  # ポートが使われているなど。HTTP はそのまま動かす
+                log.error("HTTPS で待てませんでした(%s)。HTTP だけで動きます", https.config.port)
+
+        side = asyncio.create_task(run_https(), name="https")
+    try:
+        await http.serve()
+    finally:
+        if https is not None and side is not None:
+            https.should_exit = True
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(side, timeout=3)
+
+
 def main() -> None:
     load_dotenv()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -182,10 +250,25 @@ def main() -> None:
         voice=voice_from_env(os.environ),
     )
     announce(host, port, token)
+    secure = https_from_env(host, port)
+    https: uvicorn.Server | None = None
+    if secure is not None:
+        cert, https_port = secure
+        https = SideServer(
+            uvicorn.Config(
+                app,
+                host=host,
+                port=https_port,
+                lifespan="off",  # セッションの後始末は本体の1回だけ
+                ssl_certfile=str(cert.certfile),
+                ssl_keyfile=str(cert.keyfile),
+            )
+        )
+        announce_https(host, https_port, cert, token)
     try:
         # uvicorn は止めた後に Ctrl+C を投げ直すので、uvicorn.run と同じく握りつぶす
         with contextlib.suppress(KeyboardInterrupt):
-            QuickExitServer(uvicorn.Config(app, host=host, port=port)).run()
+            asyncio.run(serve(QuickExitServer(uvicorn.Config(app, host=host, port=port)), https))
     finally:
         db.close()
         if recorder is not None:

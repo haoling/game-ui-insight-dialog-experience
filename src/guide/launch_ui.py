@@ -134,6 +134,14 @@ FIELDS: tuple[Field, ...] = (
         "ほかの機器からつなぐときは必ず決めます。目・Mod・ダッシュボードにも同じものを渡します",
         kind="secret",
     ),
+    Field(
+        "GUIDE_HTTPS",
+        "HTTPS でも待つ(自己署名の証明書)",
+        "つなぎ方",
+        "スマホのブラウザでマイクを使うときに。起動のたびに証明書を作り、ポート 8766 で待ちます。"
+        "初めて開くとブラウザが警告するので「詳細」から進みます",
+        kind="check",
+    ),
     Field("GUIDE_PORT", "ポート", "つなぎ方", placeholder="8765", advanced=True),
     Field(
         "GUIDE_HUB_URL",
