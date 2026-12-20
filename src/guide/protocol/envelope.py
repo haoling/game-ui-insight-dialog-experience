@@ -45,6 +45,7 @@ EventType = Literal[
     "tool.result",
     "watch.changed",
     "watch.fired",
+    "pace.changed",
 ]
 
 EVENT_TYPES: frozenset[str] = frozenset(get_args(EventType))

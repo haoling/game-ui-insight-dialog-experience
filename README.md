@@ -31,6 +31,7 @@
 | --- | --- | --- |
 | `GUIDE_HOST` | `127.0.0.1`(Dockerでは `0.0.0.0`) | 待ち受けるアドレス |
 | `GUIDE_PORT` | `8765` | 待ち受けるポート |
+| `GUIDE_TOKEN` | 未設定 | 合言葉。設定すると、知っているものだけがつなげる(`/healthz` を除く)。別のPCからつなぐときは設定する |
 | `GUIDE_RECORD_DIR` | 未設定(Dockerでは `/data/recordings`) | 指定するとイベントをJSONLに記録する |
 | `GUIDE_DB` | `guide.db`(Dockerでは `/data/guide.db`) | 状態ストアのSQLiteファイル。神経を再起動しても続きから始まる |
 | `GUIDE_ENV_FILE` | `.env` | 起動時に読む `.env` の場所 |
@@ -42,6 +43,7 @@
 | `GUIDE_HEAD_STRUCTURED` | `1` | `1` で構造化出力(JSONスキーマ指定)を使う。対応していないモデルは `0` |
 | `GUIDE_SYSTEM_MODEL` | 未設定 | 指定すると、頭の出力が壊れていたときに同じ接続先のこのモデルで直す |
 | `GUIDE_HEAD_CACHE` | `auto` | プロンプトキャッシュの区切り(`cache_control`)。`auto` は Claude にだけ付ける(Gemini・OpenAI は付けなくても先頭が揃えば暗黙に効く)。`on` で必ず付ける、`off` で付けない |
+| `GUIDE_HEAD_REASONING` | 未設定 | 頭の考える量(`none` / `minimal` / `low` / `medium` / `high`)。OpenRouter の `reasoning.effort` として送る。未設定ならモデルの既定 |
 | `GUIDE_GAME_PROFILE_FILE` / `GUIDE_CHARACTER_FILE` / `GUIDE_ADVANCED_FILE` | 未設定 | プロンプトの層2〜4の文面を書いたファイル |
 
 OpenRouterで試す例:
@@ -49,6 +51,62 @@ OpenRouterで試す例:
 ```sh
 GUIDE_DEBUG=1 GUIDE_HEAD=openai GUIDE_HEAD_API_KEY=sk-or-... GUIDE_HEAD_MODEL=google/gemini-2.5-flash uv run guide-nerve
 ```
+
+## Windows でまとめて起動する(ランチャー)
+
+神経・画面の目・Minecraft のログの目・プラグインを、設定から起動・停止まで画面でまとめて扱えます。
+
+1. GitHub の「Code → Download ZIP」でこのリポジトリを落として、好きな場所に展開します(git があれば clone でもかまいません)
+2. 展開したフォルダの `guide.cmd` をダブルクリックします。[uv](https://docs.astral.sh/uv/) が入っていなければ、その場で入れるか聞かれます(公式の手順で入れます。Python も uv が用意します)。はじめての起動は必要なものをダウンロードするので数分かかります
+3. ブラウザに「GUIDE ランチャー」の画面が開きます。「設定」でAIのAPIキーやモデル、起動するもの(神経・画面の目・Minecraft のログの目・プラグイン)を選んで「保存」し、「全部起動」を押します
+
+- 画面は `http://127.0.0.1:8760/`(使われていれば次の番号)で、このPCからしか開けません。起動するたびに変わる鍵が付いたアドレスで開くので、閉じてしまったら黒い窓に出ているアドレスを開き直します
+- 「動かす」では、それぞれの状態(動いている・落ちた・起動し直し待ち)と出力が見られ、1つずつ起動・停止・起動し直しができます。神経が動いていれば「ダッシュボードを開く」で会話の画面を開けます
+- 設定は `.env` と `guide-launch.toml` に保存します(手で書いてもかまいません。`.env` の注釈や画面に出ない行は残ります)。動いているものは、起動し直すと新しい設定になります。Windows の環境変数で同じ設定をしていると、そちらが勝ちます(画面にそう出ます)
+- 2回目からは、開くとすぐ前回の設定で起動します(「開いたらすぐ起動する」で切り替え)
+- 落ちたものは、間隔を伸ばしながら(最長60秒)起動し直します
+- 画面の「終了」、黒い窓で Ctrl+C、黒い窓を閉じる、のどれでも全部止まります。神経は最後に止め、状態ストアを閉じてから終わります
+- 画面なしで窓だけで動かすなら `guide.cmd --no-ui`(ほかのOSでは `uv run --extra screen guide-launch --no-ui`)。`--list` は起動するコマンドを表示するだけで終わります
+
+プラグインは「プラグインを足す」で、名前とコマンドを書きます。コマンドの先頭の `python` はランチャーと同じ Python(uv の環境)になり、`{hub}` は神経のアドレスに置き換わります。空白を含むパスは `"..."` でくくります。Python 以外のプラグインも実行ファイルのパスを書けば起動できます。`guide-launch.toml` に直接書くなら次の形です(書き方は `guide-launch.example.toml`)。
+
+```toml
+[[process]]
+name = "dice"
+command = ["python", "examples/plugins/dice.py", "--hub", "{hub}"]
+```
+
+## 目・口・神経を別のPCで動かす
+
+神経・目(ログの目、画面の目、Mod)・ダッシュボードは、すべてネットワーク越しにつながります。ゲームPCで動かすのは目とModだけにして、神経は別のPC(自宅サーバ、別のWindows、Docker、k8s)に置けます。チャットの画面(ダッシュボード)は、どのPCのブラウザからでも神経のアドレスを開けば使えます。
+
+神経のPC:
+
+```sh
+# .env に書いてもよい。合言葉は長めの適当な文字列にする
+GUIDE_HOST=0.0.0.0 GUIDE_TOKEN=好きな合言葉 uv run guide-nerve
+```
+
+起動すると、ほかのPCから開くアドレスがログに出ます。`GUIDE_HOST=0.0.0.0` で `GUIDE_TOKEN` が空のときは警告が出ます(同じネットワークの誰でも、ダッシュボードやゲーム画面のフレームを見たり、頭を呼んで課金したりできてしまうため)。Docker(`docker compose up -d`)は最初から `0.0.0.0` で待ち受けるので、`.env` に `GUIDE_TOKEN` だけ書きます。Windows で動かすときは、初回にファイアウォールの許可を聞かれたら「プライベート ネットワーク」を許可します。
+
+ゲームPC(目):
+
+```sh
+# 神経のアドレスと同じ合言葉を渡す。ゲームPCの .env に書いておけば毎回は要らない
+uv run guide-eye-minecraft --hub ws://192.168.1.10:8765 --token 好きな合言葉
+uv run --extra screen guide-eye-screen --hub ws://192.168.1.10:8765 --token 好きな合言葉
+```
+
+Mod は `config/guide_sense-client.toml` の `hub.url` を `ws://192.168.1.10:8765/ws/mod`、`hub.token` を同じ合言葉にします。
+
+チャットの画面(どのPCのブラウザからでも):
+
+1. `http://192.168.1.10:8765/dashboard?token=好きな合言葉` を一度開く
+2. 合言葉はブラウザのクッキーに入り、アドレス欄からは消えます。そのブラウザでは次から `http://192.168.1.10:8765/dashboard` だけで開けます
+
+- 自宅の外から使うなら、神経をそのまま公開せず、HTTPSのリバースプロキシ(Traefik など)の後ろに置いて `wss://` でつなぎます。合言葉は暗号化されずに流れるので、`ws://` は家のネットワークの中だけにします
+- 画面の目は、ゲームPCで開いたダッシュボードを撮りません(タイトルで見分けるので、神経がどのPCにあっても同じです)
+- 目とModは同じゲームPCの時計で時刻を付けるので、神経のPCと時計が少しずれていても、出来事の前後関係はくずれません
 
 ## Minecraft のログを流す
 
@@ -79,6 +137,45 @@ uv run guide-eye-minecraft --log "C:\Users\you\curseforge\minecraft\Instances\<�
 チャット欄の文は英語と日本語の形を見分けます。ほかの言語や見分けられない文は `system` として本文だけ渡します。座標・体力・インベントリ・Mekanismの機械の状態はログに出ないので、必要になったら小さな自作Modで同じ `game.log` の形にして足す予定です。
 
 届いた `game.log` はすべて状態ストアのSQLite(`game_events` テーブル)に入り、`/api/game-events` で新しい順に読めます。頭に渡すもの(上の表)は、能動発話のクールダウン(20秒)を通ってから頭が話すかどうかを決めます。
+
+## 返事を声で読み上げる(口)
+
+[VOICEVOX](https://voicevox.hiroshiba.jp/) を起動しておくと、頭の返事をゲームPCのスピーカーで読み上げます。VOICEVOX 互換のエンジン(AivisSpeech、COEIROINK v1 など)でもかまいません。追加で入れるものはありません(Windows は標準の winsound、mac は afplay、Linux は paplay / aplay / ffplay で鳴らします)。
+
+```sh
+uv run guide-mouth --list-speakers          # 声の番号を一覧する
+uv run guide-mouth --say "テストなのだ"       # 神経につながず、その文だけ読む
+uv run guide-mouth --speaker 3              # 神経につないで、返事を読み上げる
+```
+
+ランチャーなら、VOICEVOX を起動してから設定の「声」を開くと声の一覧が出ます。選んで「試しに聞く」で確かめ、「保存」します(「声の読み上げ(VOICEVOX)」も使うになります)。
+
+| 変数 | 既定 | 内容 |
+| --- | --- | --- |
+| `GUIDE_TTS_SPEAKER` | `3`(VOICEVOX のずんだもん) | 声の番号(`--speaker`) |
+| `GUIDE_TTS_SPEED` / `GUIDE_TTS_PITCH` / `GUIDE_TTS_INTONATION` / `GUIDE_TTS_VOLUME` | `1.0` / `0.0` / `1.0` / `1.0` | 速さ・高さ・抑揚・大きさ |
+| `GUIDE_TTS_URL` | `http://127.0.0.1:50021` | エンジンのアドレス(AivisSpeech は `http://127.0.0.1:10101`) |
+
+- 文ごとに声を作り、1文目を鳴らしているあいだに次の文を作るので、長い返事でも鳴り始めは早めです
+- URL・絵文字・Markdown の記号は読みません
+- プレイヤーが話し始めたら(`tts.stop`)途中で止めます
+- エンジンにつながらないときは読み上げを飛ばし、文字の返事だけになります(会話は止まりません)
+- 神経が別のPCにあっても、口はスピーカーのあるPCで動かします(`--hub` と `--token` は目と同じ)
+
+### 別のPC・スマホで鳴らす
+
+VOICEVOX は神経から届く所に1つ置けば足ります。神経が声を作る窓口(`/api/tts`)を持っているので、鳴らす側の端末に VOICEVOX は要りません。神経は `GUIDE_TTS_URL`(既定は同じPCの `http://127.0.0.1:50021`)の VOICEVOX を使います。
+
+- **スマホ・タブレット・別のPCのブラウザ**: `http://<神経のアドレス>:8765/mouth?token=<合言葉>` を開いて「はじめる」を押します。神経の起動ログにこのアドレスが出ます。合言葉はダッシュボードと同じくクッキーに入るので、次からは `/mouth` だけで開けます。返事は字幕のように画面にも出ます。声・速さ・大きさは「声の設定」で端末ごとに変えられます
+- **別のPCで `guide-mouth`**: `uv run guide-mouth --engine hub --hub ws://<神経のアドレス>:8765 --token <合言葉>` で、声を神経に作ってもらいます
+
+口が2つ以上つながっているときは、最後につないだものが読み上げます(声が重ならないように)。スマホで開けばスマホが、閉じればまた前の口が読み上げます。
+
+- スマホのブラウザは裏に回ったページの通信を止めることがあります。ページは聞こえないほど小さな音を流し続けて止められにくくし(「声の設定」で切れます)、表に戻ったらすぐつなぎ直します。切れていた間の返事は、1分以内につなぎ直せば読み直します
+- 読み上げ中は画面を点けたままにします
+- 神経を Docker で動かすなら、VOICEVOX も `voicevox/voicevox_engine` のイメージで隣に置き、`GUIDE_TTS_URL=http://voicevox:50021` にします
+- 神経と別のPCの VOICEVOX アプリを使うときは、VOICEVOX の設定で外からの接続を許可します
+- 家の外から使うなら、ほかと同じく HTTPS のリバースプロキシの後ろに置きます(スマホのブラウザは、画面を点けたままにする機能を HTTPS か `localhost` でしか使えません)
 
 ## 画面を見る(手前のウィンドウ → 撮ってよいか → 観察係)
 
@@ -112,6 +209,8 @@ uv run --extra screen guide-eye-screen   # ゲームPC(Windows)で。mss / numpy
 一覧はプロセス名と完全一致か、タイトルに含まれるかで当てます(大文字小文字は区別しません)。たとえば Minecraft を必ず撮るなら `GUIDE_CAPTURE_ALLOW=javaw.exe`。
 
 観察係の予算は1時間あたりのドル(`GUIDE_OBSERVER_BUDGET`、既定 1.0)で、APIが返す実際の費用(OpenRouter の `usage.cost`)で数えます。費用を返さないAPIでは1回 $0.002 と見積もります。予算が足りないあいだに届いたフレームは1枚だけ待たせ、より大事なもの(ウィンドウが変わった > 変化が大きい > 定期)が来たら入れ替えるので、小さい変化から間引かれます。使った額は `screen.observed` の `budget` に載ります。
+
+観察の頻度は low(ふだん)と high の2つで、low で始まります。low では観察係は前に見てから10秒あけ、頭が自分から呼ばれるのも60秒に1回までです。high は観察係が予算の許すかぎり細かく見て、頭は40秒に1回まで呼ばれます(戦闘中は頭が話さないので、20秒おきに呼んでも黙るだけになるため控えめにしています)。どちらにするかはゲームごとに書かず、頭が `set_observe_mode` ツールで決めます(ボス戦や時間制限のある戦いが始まったら high、終わったら low)。high は戻し忘れても10分(頭が `minutes` で最長30分まで決める)で low に戻ります。ウィンドウが変わった、「見て」と頼まれた、頭の `read_screen`、見張りの知らせは low でも待ちません。切り替えは `pace.changed` に残ります。
 
 観察係が画像から何を読むかは、神経もゲームも動かさずに画像ファイルで試せます:
 
@@ -147,6 +246,10 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 | `GUIDE_CAPTURE_DENY` | 未設定 | 撮らないウィンドウ(同上) |
 | `GUIDE_CAPTURE_UNKNOWN` | `deny` | 決められなかったウィンドウを撮るか(`allow` で撮る) |
 | `GUIDE_OBSERVER_HINTS` | `1` | 観察係にModやログの値を見せるか(`0` で見せない。観察係だけの精度を測るとき) |
+| `GUIDE_PACE` | `on` | 観察の頻度を切り替えるか(`off` でいつも high と同じ速さ。頭に `set_observe_mode` も出さない) |
+| `GUIDE_PACE_LOW_GAP` / `GUIDE_PACE_HIGH_GAP` | `10` / `0` | 観察係が前に見てから次に見るまであける秒数 |
+| `GUIDE_PACE_LOW_COOLDOWN` / `GUIDE_PACE_HIGH_COOLDOWN` | `60` / `40` | 頭が自分から呼ばれる間隔の下限(秒) |
+| `GUIDE_PACE_HIGH_MINUTES` | `10` | high が自動で low に戻るまでの既定の分(最長30) |
 | `GUIDE_GATHER_SEC` | `3` | ゲームのイベントが来てから何秒待ち、同じ頃のイベントとまとめて頭を呼ぶか(`0` ですぐ呼ぶ) |
 
 ## 手の試作(本人のChromeのゲームを撮る・押す)
@@ -210,11 +313,14 @@ uv run pyright         # 型チェック
 | `src/guide/state.py` | 状態ストア(ゴール・facts・進捗・recent・最近のゲームの出来事) |
 | `src/guide/statedb.py` | 状態ストアの保存先(SQLite) |
 | `src/guide/games` | ゲームごとの知識(ログの読み方と、状態ストアへの当て方) |
+| `src/guide/mouth` | 口。VOICEVOX 互換のエンジンで返事を声にして鳴らすプラグイン(`guide-mouth`) |
 | `src/guide/eye` | 目。Minecraft のログを追いかけて送るもの(`guide-eye-minecraft`)と、手前のウィンドウを見張って撮る画面の目(`screen/`、`guide-eye-screen`) |
 | `src/guide/observe` | 撮ってよいかの判定、観察係(VLM)とその予算、画像ファイルで試す `guide-observe` |
 | `src/guide/truth.py` | Modが書いた正解の記録を読み、フレームの時刻で状態・画面・出来事を引く |
 | `mods/minecraft-neoforge` | Minecraft のクライアント専用Mod(Java、Gradle) |
 | `src/guide/replay.py` | 記録したJSONLを偽物の頭で流し直す(録画と再生) |
+| `src/guide/launch.py` | 神経・目・プラグインをまとめて起動するランチャー(`guide-launch`、Windows では `guide.cmd`) |
+| `src/guide/launch_ui.py` / `src/guide/static/launch.html` | ランチャーの設定と起動・停止の画面 |
 | `src/guide/cachecheck.py` | 記録したJSONLから、頭のプロンプトキャッシュの効き具合を出す(`uv run python -m guide.cachecheck 記録.jsonl`) |
 
 ### テストの方針

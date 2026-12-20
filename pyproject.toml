@@ -32,6 +32,8 @@ guide-eye-minecraft = "guide.eye.minecraft:main"
 guide-eye-screen = "guide.eye.screen.main:main"
 guide-hand = "guide.hand.__main__:main"
 guide-observe = "guide.observe.__main__:main"
+guide-launch = "guide.launch:main"
+guide-mouth = "guide.mouth.main:main"
 
 [dependency-groups]
 dev = [

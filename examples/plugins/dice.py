@@ -2,6 +2,8 @@
 
     uv run python examples/plugins/dice.py --hub ws://127.0.0.1:8765
 
+神経に合言葉(GUIDE_TOKEN)を設定しているなら、同じ GUIDE_TOKEN を環境変数で渡す。
+
 頭に「サイコロ振って」と話しかけると、頭が roll_dice を呼び、結果をあとのターンで話す。
 返事はこのプラグインの標準出力にも出る(say を名乗っているため)。
 """
@@ -10,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import random
 from typing import Any
@@ -60,7 +63,8 @@ def main() -> None:
     ap.add_argument("--hub", default="ws://127.0.0.1:8765")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(build(args.hub).run())
+    with contextlib.suppress(KeyboardInterrupt):
+        asyncio.run(build(args.hub).run())
 
 
 if __name__ == "__main__":

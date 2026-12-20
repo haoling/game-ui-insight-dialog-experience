@@ -87,7 +87,7 @@ final class Sensor {
             try {
                 String helloSource = source;
                 String helloSession = sessionId;
-                hub = new HubClient(URI.create(Config.HUB_URL.get()), log,
+                hub = new HubClient(URI.create(Config.HUB_URL.get()), Config.TOKEN.get(), log,
                         () -> Envelope.pluginHello(Instant.now(), helloSource, helloSession, modVersion()).toString(),
                         this::onHubEnvelope);
             } catch (IllegalArgumentException e) {

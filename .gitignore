@@ -12,3 +12,5 @@ recordings/
 *.db-shm
 *.db-wal
 /screens/
+/guide-launch.toml
+/logs/

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 from guide.head import Head, PromptLayers
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
+from guide.hub.plugins import component_of
 from guide.observe import Asker, Budget, CapturePolicy
+from guide.pace import PaceConfig
 from guide.protocol import Envelope
 from guide.session.session import Session
 from guide.statedb import StateDB
@@ -33,6 +35,7 @@ class SessionManager:
         observer_hints: bool = True,
         read_timeout: float | None = None,
         head_timeout: float | None = None,
+        pace: PaceConfig | None = None,
     ) -> None:
         self.hub = hub
         self.head = head
@@ -48,6 +51,7 @@ class SessionManager:
         self.observer_hints = observer_hints
         self.read_timeout = read_timeout
         self.head_timeout = head_timeout
+        self.pace = pace
         self.sessions: dict[str, Session] = {}
         hub.subscribe("", self._route)
 
@@ -68,6 +72,7 @@ class SessionManager:
                 budget=self.budget,
                 turn=self.turn,
                 observer_hints=self.observer_hints,
+                pace=self.pace,
                 **({} if self.read_timeout is None else {"read_timeout": self.read_timeout}),
                 **({} if self.head_timeout is None else {"head_timeout": self.head_timeout}),
                 **kw,
@@ -78,6 +83,10 @@ class SessionManager:
 
     async def _route(self, env: Envelope) -> None:
         self.get(env.session_id, env.game).inbox.put_nowait(env)
+        if env.type == "plugin.hello" and _names_mouth(env):
+            # 口はどのセッションの返事も読むので、全部のセッションの読み残しを見る
+            for s in list(self.sessions.values()):
+                await s.replay_unspoken(component_of(env.source))
 
     async def wait_idle(self) -> None:
         # 処理中に別セッションへ封筒が流れることもあるので、全部静かになるまで繰り返す
@@ -96,3 +105,8 @@ class SessionManager:
         for s in list(self.sessions.values()):
             await s.aclose()
         self.sessions.clear()
+
+
+def _names_mouth(env: Envelope) -> bool:
+    provides = env.payload.get("provides")
+    return isinstance(provides, dict) and bool(cast(dict[str, Any], provides).get("mouth"))

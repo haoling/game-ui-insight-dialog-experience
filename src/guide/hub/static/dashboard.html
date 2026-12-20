@@ -137,7 +137,7 @@
 <script>
 const EVENT_TYPES = ["ptt.down","ptt.up","audio.capture.start","audio.capture.stop","audio.chunk","stt.final",
   "window.focus","capture.permit","capture.request","screen.frame","screen.observed","screen.changed","screen.classified","game.log","sheet.request","sheet.ready","read.request","read.result",
-  "head.invoke","head.reply","tts.play","tts.stop","tts.done","state.changed","turn.gather","watch.changed","watch.fired"];
+  "head.invoke","head.reply","tts.play","tts.stop","tts.done","state.changed","turn.gather","watch.changed","watch.fired","pace.changed"];
 const QUICK = {
   "ptt.down": {origin: "pc"}, "ptt.up": {origin: "pc"},
   "stt.final": {text: "テストです", lang: "ja", confidence: 1.0},
@@ -351,7 +351,8 @@ function onEvent(ev) {
     renderComps(); return;
   }
   if (ev.kind === "component") {
-    comps.set(ev.component, {...(comps.get(ev.component) || {}), on: ev.status === "connected"});
+    if (ev.status === "left") comps.delete(ev.component);  // 自分から閉じたものは図から消す
+    else comps.set(ev.component, {...(comps.get(ev.component) || {}), on: ev.status === "connected"});
     renderComps(); drawNet(); return;
   }
   if (ev.kind === "envelope") {

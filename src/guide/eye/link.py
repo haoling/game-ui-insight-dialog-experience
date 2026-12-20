@@ -26,6 +26,11 @@ def source_for(component: str) -> str:
     return f"{component}@{host}"
 
 
+def auth_headers(token: str | None) -> dict[str, str]:
+    """神経の合言葉を付けるヘッダ(合言葉が無ければ空)。"""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def put_dropping_oldest(queue: asyncio.Queue[Envelope], env: Envelope) -> None:
     """キューが一杯なら古いものから捨てて入れる。"""
     if queue.full():
@@ -43,14 +48,20 @@ async def send_forever(
     on_message: Callable[[Envelope], None] | None = None,
     on_connect: Callable[[], None] | None = None,
     hello: Callable[[], Envelope] | None = None,
+    token: str | None = None,
 ) -> None:
-    """hello を渡すと、つなぐたびに最初にその封筒(plugin.hello)を送って名乗る。"""
+    """hello を渡すと、つなぐたびに最初にその封筒(plugin.hello)を送って名乗る。
+
+    token は神経の合言葉(GUIDE_TOKEN)。``Authorization: Bearer`` で渡す。
+    """
     delay = 1.0
     first = True
     pending: Envelope | None = None  # 送りかけて切れたもの。つなぎ直したら最初に送る
     while True:
         try:
-            async with connect(f"{url.rstrip('/')}/ws/{component}") as ws:
+            async with connect(
+                f"{url.rstrip('/')}/ws/{component}", additional_headers=auth_headers(token)
+            ) as ws:
                 log.info("connected to %s as %s", url, component)
                 delay = 1.0
                 if on_connect is not None and not first:

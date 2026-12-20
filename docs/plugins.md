@@ -21,6 +21,7 @@ ws://<神経のアドレス>:8765/ws/<component>?session=main
 - `component` はプラグインの名前で、つないでいるものの中で一意にします(英小文字・数字・`-` がおすすめ)。同じ名前で2つつなぐと後のものが勝ちます
 - `session` は省略すると神経の既定のセッション(ふだんは `main`)
 - 切れたら間隔を伸ばしながらつなぎ直し、つなぎ直すたびに名乗り直します
+- 神経に合言葉(`GUIDE_TOKEN`)が設定されているときは、`Authorization: Bearer <合言葉>` ヘッダを付けてつなぎます。ヘッダを付けられない環境では `?token=<合言葉>` でも通ります。Python の `guide.plugin.Plugin` は `token=` か環境変数 `GUIDE_TOKEN` を使います
 
 ## 名乗る(plugin.hello)
 
@@ -136,6 +137,7 @@ PC の手前のウィンドウは `guide-eye-screen` が見ています。それ
 - `tts.stop` が届いたら(プレイヤーが話し始めた)読み上げを止め、`interrupted: true` で `tts.done` を返します
 - `state.changed` には状態ストアの変わった部分が届きます(アバターの表情などに使えます)
 - 口が2つ以上つながっているときは、最後に名乗った1つだけがしゃべります(声が重ならないように)。名乗らずに `/ws/mouth` につないだものは、名乗った口が無いときの口になります
+- 同梱の口 `guide-mouth`(VOICEVOX 互換エンジンで読み上げてPCで鳴らす、[src/guide/mouth/main.py](../src/guide/mouth/main.py))と、ブラウザで開く口のページ([src/guide/hub/static/mouth.html](../src/guide/hub/static/mouth.html)、神経の `/mouth`)が実例です。どちらも声は神経の `/api/tts` でも作れます
 
 ## 返事の表示(say)
 

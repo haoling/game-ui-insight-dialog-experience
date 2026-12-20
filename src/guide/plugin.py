@@ -22,6 +22,7 @@ import contextlib
 import inspect
 import json
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, cast
@@ -60,8 +61,11 @@ class Plugin:
         sense: bool = False,
         eye: str | None = None,
         queue_max: int = 256,
+        token: str | None = None,
     ) -> None:
         """component はハブのWSのパス(``/ws/<component>``)。つないでいる中で一意にする。
+
+        token は神経の合言葉。省くと環境変数 GUIDE_TOKEN を使う(どちらも無ければ付けない)。
 
         sense=True で感覚器、eye に呼び名を渡すと目(``frame`` で画像を送る)として名乗る。
         """
@@ -69,6 +73,7 @@ class Plugin:
         self.component = component
         self.hub = hub.rstrip("/")
         self.session = session
+        self.token = token if token is not None else (os.environ.get("GUIDE_TOKEN") or None)
         self.version = version
         self.game_id = game_id
         self.game_name = game_name
@@ -82,6 +87,8 @@ class Plugin:
         次の manual の frame に付けて返す。"""
         self._on_speak: Callable[[int, str], Any] | None = None
         self._on_stop: Callable[[int | None], Any] | None = None
+        self._speak_sessions: dict[int, str] = {}
+        """読み上げ中の発話 → その tts.play が来たセッション(tts.done はそこへ返す)。"""
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_max)
         self.connected = asyncio.Event()
 
@@ -127,12 +134,14 @@ class Plugin:
         return fn
 
     def speak_done(self, utterance_id: int, interrupted: bool = False) -> None:
-        self._put(
-            {
-                "type": "tts.done",
-                "payload": {"utterance_id": utterance_id, "interrupted": interrupted},
-            }
-        )
+        msg: dict[str, Any] = {
+            "type": "tts.done",
+            "payload": {"utterance_id": utterance_id, "interrupted": interrupted},
+        }
+        sid = self._speak_sessions.pop(utterance_id, None)
+        if sid:
+            msg["session_id"] = sid
+        self._put(msg)
 
     def on_look(self, fn: Callable[[], Any]) -> Callable[[], Any]:
         """目が「今すぐ1枚」と頼まれたとき(capture.request か頭の read_screen)。
@@ -224,7 +233,8 @@ class Plugin:
         url = f"{self.hub}/ws/{self.component}?session={self.session}"
         while True:
             try:
-                async with connect(url) as ws:
+                headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+                async with connect(url, additional_headers=headers) as ws:
                     log.info("connected to %s as %s", self.hub, self.component)
                     delay = 1.0
                     await ws.send(json.dumps({**self.hello(), "session_id": self.session}))
@@ -272,7 +282,10 @@ class Plugin:
                     p = cast(dict[str, Any], e.get("payload") or {})
                     text = str(p.get("text", ""))
                     if self._on_speak is not None:
-                        await _maybe_await(self._on_speak(int(p.get("utterance_id", -1)), text))
+                        utt = int(p.get("utterance_id", -1))
+                        if e.get("session_id"):
+                            self._speak_sessions[utt] = str(e["session_id"])
+                        await _maybe_await(self._on_speak(utt, text))
                     elif self._on_say is not None:
                         await _maybe_await(self._on_say(text))
                 case "tts.stop":
