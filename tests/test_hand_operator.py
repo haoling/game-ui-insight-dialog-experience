@@ -127,8 +127,12 @@ def test_decision_parse_falls_back_to_stop() -> None:
     assert Decision.parse("").action == "stop"
     assert Decision.parse("[1, 2]").action == "stop"
     assert Decision.parse('{"action": "jump", "reason": "x"}').action == "stop"
-    off = Decision.parse('{"action": "tap", "x": 1.4, "y": 0.5, "reason": "x"}')
+    off = Decision.parse('{"action": "tap", "x": 0.79, "y": 923.0, "reason": "x"}')
     assert off.action == "stop"
+    assert off.problem
+    thousand = Decision.parse('{"action": "tap", "x": 790, "y": 830, "reason": "x"}')
+    assert (thousand.action, thousand.x, thousand.y) == ("tap", 0.79, 0.83)
+    assert Decision.parse('{"action": "tap", "x": 1200, "y": 500}').action == "stop"
     ok = Decision.parse('{"action": "tap", "x": "0.25", "y": 0.5, "risky": false}')
     assert (ok.action, ok.x, ok.y) == ("tap", 0.25, 0.5)
 
@@ -223,3 +227,21 @@ async def test_examples_are_shown_with_current_screen_last(tmp_path: Path) -> No
     assert len(images) == 2
     assert "見本1" in messages[1]["content"]
     assert images[-1].startswith("data:image/jpeg;base64,")
+
+
+async def test_bad_coordinates_are_asked_again_once() -> None:
+    screen = game()
+    bad = tap(0.79, 923.0)
+    asker = ScriptedAsker([bad, tap(500, 500), end("done")])
+    outcome = await operator(screen, asker).run()
+    assert outcome.status == "done"
+    assert screen.clicks == [(0.5, 0.5)]
+    assert outcome.steps == 2
+    retry = asker.calls[1][0]
+    assert retry[-1]["role"] == "user" and "0〜1000" in retry[-1]["content"]
+
+    # 聞き直しても直らなければ押さずに止まる
+    screen = game()
+    outcome = await operator(screen, ScriptedAsker([bad])).run()
+    assert outcome.status == "stop"
+    assert screen.clicks == []

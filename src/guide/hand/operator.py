@@ -7,7 +7,7 @@
 
 止まる条件:
 - VLM が done(目的を果たした)か stop(続けられない・危ない)と答えた
-- 課金・購入・ガチャなど、取り消せない画面だと VLM が答えた(risky)。その画面では押さない
+- 課金・有償の石・ガチャなど、取り消せない画面だと VLM が答えた(risky)。その画面では押さない
 - 手数か実費の上限に達した
 - 同じ画面で押しても変わらないことが続いた(つまった)
 
@@ -54,16 +54,20 @@ OPERATOR_PROMPT = """\
 あなたはゲームの相棒AIの「操作係」。プレイヤーに頼まれた目的のために、ブラウザゲームの画面を見て、
 次にどこを押すかを1手ずつ決める。押すのは別の仕組みで、あなたは決めるだけ。
 
-- 「今回の画面」がいまのゲーム画面。左上が (0, 0)、右下が (1, 1) の割合で、
-  押す場所の中心を x, y に書く。ボタンの端ではなく真ん中を指す
+- 「今回の画面」がいまのゲーム画面。押す場所の中心を x, y に書く。画像の大きさに関係なく、
+  左上が (0, 0)、右下が (1000, 1000) になる 0〜1000 の整数で書く
+  (例: 画面の真ん中は (500, 500)、右下の隅に近いボタンは (900, 850) あたり)。
+  ボタンの端ではなく真ん中を指す
 - まず screen に何の画面かを一言で、plan に目的までの見通しを書く
 - action は次のどれか:
   - tap: x, y を押す。target に押す物の名前(「閉じる」「受け取る」など)を書く
   - wait: 読み込みや演出の途中で、押さずに待つ
   - done: 目的を果たした(受け取った報酬やクリアの表示を確かめてから)
   - stop: これ以上進められない(目的の場所が見つからない、エラー、メンテナンスなど)
-- 課金・購入・有償の石やアイテムを使う画面、ガチャを引く画面、アカウントや設定を変える画面では、
-  risky を true にして action を stop にする。押してよいのは無料で取り消しの要らない操作だけ
+- 本物のお金を払う画面、有償の石(課金で買う通貨)を使う画面、ガチャを引く画面、
+  アカウントや設定を変える画面では、risky を true にして action を stop にする
+- ゲーム内で稼ぐ通貨(ゴールドなど)での買い物は、目的がそれを頼んでいるときだけ押してよい。
+  支払いに何を使うか読み取れないときは risky にする
 - 「これまでの手」に、押しても画面が変わらなかった手があれば、同じ場所をくり返さず別の手を考える
 - 「本人の見本」は、本人が似た画面で押した場所(赤い丸)。参考にするが、
   今回の画面が違えば従わない
@@ -72,7 +76,7 @@ OPERATOR_PROMPT = """\
 
 JSONで答える:
 {"screen": "...", "plan": "...", "risky": false, "action": "tap", "target": "...",
- "x": 0.5, "y": 0.5, "reason": "..."}
+ "x": 500, "y": 500, "reason": "..."}
 """
 
 
@@ -106,6 +110,8 @@ class Decision:
     target: str = ""
     x: float | None = None
     y: float | None = None
+    problem: str = ""
+    """答えの形がおかしかったとき、その中身(聞き直しに使う)。"""
 
     @classmethod
     def parse(cls, text: str) -> Decision:
@@ -125,10 +131,14 @@ class Decision:
             except (TypeError, ValueError):
                 return None
 
-        x, y = num("x"), num("y")
+        x, y = to_ratio(num("x"), num("y"))
         reason = str(d.get("reason") or "")
-        if action == "tap" and (x is None or y is None or not (0 <= x <= 1 and 0 <= y <= 1)):
-            action, reason = "stop", f"押す場所が画面の外か書かれていない({x}, {y}): {reason}"
+        problem = ""
+        if action == "tap" and (x is None or y is None):
+            problem = (
+                f"押す場所が 0〜1000 の範囲に無いか書かれていない(x={d.get('x')}, y={d.get('y')})"
+            )
+            action, reason = "stop", f"{problem}: {reason}"
         return cls(
             screen=str(d.get("screen") or ""),
             plan=str(d.get("plan") or ""),
@@ -138,7 +148,25 @@ class Decision:
             target=str(d.get("target") or ""),
             x=x,
             y=y,
+            problem=problem,
         )
+
+
+def to_ratio(x: float | None, y: float | None) -> tuple[float | None, float | None]:
+    """モデルの座標を画面に対する割合(0〜1)にする。
+
+    頼んでいるのは 0〜1000 の整数(Gemini などが慣れている書き方)。両方 1 以下なら
+    割合で書いたとみなす。範囲の外は None。
+    """
+    if x is None or y is None:
+        return None, None
+    if not (0 <= x <= 1 and 0 <= y <= 1):
+        if any(0 < v < 1 for v in (x, y)):
+            return None, None  # 割合と 0〜1000 が混ざっている(例 0.79, 923)
+        x, y = x / 1000, y / 1000
+    if 0 <= x <= 1 and 0 <= y <= 1:
+        return x, y
+    return None, None
 
 
 def operator_head(env: Mapping[str, str], *, model: str | None = None) -> Any:
@@ -296,17 +324,36 @@ class Operator:
             shown = nearest(self.examples, thumb)
             messages, images = self._prompt(image, history, shown)
             t0 = time.monotonic()
-            try:
-                completion = await self.asker.ask(
-                    messages, images, DECISION_SCHEMA, "hand_decision"
-                )
-            except Exception as e:
-                return finish("error", f"操作係のモデルを呼べなかった: {e}", n - 1)
-            usage = cast(dict[str, Any], getattr(completion, "usage", {}) or {})
-            step_cost = usage.get("cost")
-            if isinstance(step_cost, int | float):
-                cost += float(step_cost)
-            decision = Decision.parse(str(getattr(completion, "text", "")))
+            step_cost: float | None = None
+            decision: Decision | None = None
+            completion: Any = None
+            for attempt in range(2):
+                try:
+                    completion = await self.asker.ask(
+                        messages, images, DECISION_SCHEMA, "hand_decision"
+                    )
+                except Exception as e:
+                    return finish("error", f"操作係のモデルを呼べなかった: {e}", n - 1)
+                usage = cast(dict[str, Any], getattr(completion, "usage", {}) or {})
+                c = usage.get("cost")
+                if isinstance(c, int | float):
+                    cost += float(c)
+                    step_cost = (step_cost or 0.0) + float(c)
+                text = str(getattr(completion, "text", ""))
+                decision = Decision.parse(text)
+                if not decision.problem or attempt:
+                    break
+                # 形だけの間違いは1回だけ聞き直す(手数には数えない)
+                log.info("答え直してもらう: %s", decision.problem)
+                messages = [
+                    *messages,
+                    {"role": "assistant", "content": text},
+                    {
+                        "role": "user",
+                        "content": f"{decision.problem}。x と y は 0〜1000 の整数で答え直して",
+                    },
+                ]
+            assert decision is not None
             record: dict[str, Any] = {
                 "step": n,
                 "t": datetime.now(UTC).isoformat(),
@@ -342,7 +389,8 @@ class Operator:
                 history.append(
                     _Done(
                         f"{n}手目: {decision.screen} → {decision.target}"
-                        f"({decision.x:.2f}, {decision.y:.2f})を押すつもり(試しなので押していない)"
+                        f"({decision.x * 1000:.0f}, {decision.y * 1000:.0f})"
+                        "を押すつもり(試しなので押していない)"
                     )
                 )
                 return finish("dry_run", "試し(--dry-run)なので1手目で止めた", n)
@@ -353,7 +401,7 @@ class Operator:
             history.append(
                 _Done(
                     f"{n}手目: {decision.screen} → {decision.target}"
-                    f"({decision.x:.2f}, {decision.y:.2f})を押した → "
+                    f"({decision.x * 1000:.0f}, {decision.y * 1000:.0f})を押した → "
                     + ("画面が変わった" if changed else "画面は変わらなかった"),
                     changed,
                 )
@@ -391,7 +439,9 @@ class Operator:
             lines.append("")
             lines.append("# 本人の見本")
             for i, e in enumerate(shown, 1):
-                lines.append(f"見本{i}: 本人はこの画面で赤い丸({e.x:.2f}, {e.y:.2f})を押した")
+                lines.append(
+                    f"見本{i}: 本人はこの画面で赤い丸({e.x * 1000:.0f}, {e.y * 1000:.0f})を押した"
+                )
                 images.append(data_uri(mark_tap(e.before, e.x, e.y)))
         lines.append("")
         lines.append(
