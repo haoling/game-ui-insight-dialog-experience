@@ -18,11 +18,13 @@ from PIL import Image, ImageDraw
 from guide.hand.ground import Grid, Grounder, read_point, style_for, to_ratio
 from guide.hand.operator import (
     Limits,
+    Notes,
     Operator,
     Plan,
     difference,
     load_examples,
     nearest,
+    planner_head,
     thumbnail,
 )
 
@@ -451,9 +453,14 @@ class FakeHuman:
     screen: FakeScreen
     presses: list[tuple[float, float] | None]
     told: list[str] = field(default_factory=list[str])
+    answers: list[str] = field(default_factory=list[str])
 
     def clear(self) -> None:
         pass
+
+    async def answer(self, question: str, timeout: float) -> str | None:
+        self.told.append(question)
+        return self.answers.pop(0) if self.answers else None
 
     async def wait_click(self, timeout: float) -> tuple[float, float] | None:
         press = self.presses.pop(0) if self.presses else None
@@ -528,3 +535,68 @@ async def test_examples_are_shown_to_the_planner(tmp_path: Path) -> None:
     assert len(images) == 2
     assert "見本1" in messages[1]["content"] and "M8" in messages[1]["content"]
     assert images[-1].startswith("data:image/jpeg;base64,")
+
+
+# ---- 本人に聞いて覚える ----
+
+
+def ask(question: str, by: str) -> dict[str, Any]:
+    return plan(screen="ホーム", status="ask") | {"question": question, "ask_by": by}
+
+
+async def test_asks_the_player_to_point_and_remembers(tmp_path: Path) -> None:
+    screen = game()
+    human = FakeHuman(screen, [(0.78, 0.85)])
+    planner = ScriptedAsker([ask("掘り出し物の入口はどれ", "point"), end("done")])
+    hand = checker({"name": "右下の『掘り出し物』アイコン"})
+    notes = Notes(tmp_path / "notes" / "game.md")
+    op = operator(screen, planner, hand, human=human, notes=notes, on_instruct=human.told.append)
+    outcome = await op.run()
+    assert outcome.status == "done"
+    assert screen.current == "off"  # 本人が押した操作はそのまま進む
+    assert "押して見せて" in human.told[0]
+    memo = notes.read()
+    assert (
+        "掘り出し物の入口はどれ" in memo
+        and "『右下の『掘り出し物』アイコン』(M8あたり)を押す" in memo
+    )
+    second = planner.prompt(1)
+    assert "本人から教わったこと" in second and "M8あたり" in second
+
+
+async def test_asks_the_player_in_words(tmp_path: Path) -> None:
+    human = FakeHuman(game(), [], answers=["スイッチをONにしてから品物のカードを押して選び、購入"])
+    planner = ScriptedAsker([ask("一括購入はどう使うのか", "text"), end("done")])
+    notes = Notes(tmp_path / "game.md")
+    await operator(game(), planner, human=human, notes=notes).run()
+    assert "品物のカードを押して選び" in notes.read()
+    assert "品物のカードを押して選び" in planner.prompt(1)
+    # 次に動かすときは最初からメモを読む
+    again = ScriptedAsker([end("done")])
+    await operator(game(), again, notes=notes).run()
+    assert "品物のカードを押して選び" in again.prompt(0)
+
+
+async def test_without_player_asking_stops() -> None:
+    planner = ScriptedAsker([ask("掘り出し物の入口はどれ", "point")])
+    outcome = await operator(game(), planner).run()
+    assert outcome.status == "stop"
+    assert "掘り出し物の入口はどれ" in outcome.message
+    assert "ask は使わない" in planner.prompt(0)
+
+
+async def test_unanswered_question_stops(tmp_path: Path) -> None:
+    human = FakeHuman(game(), [])
+    planner = ScriptedAsker([ask("一括購入はどう使うのか", "text")])
+    outcome = await operator(game(), planner, human=human, notes=Notes(tmp_path / "n.md")).run()
+    assert outcome.status == "stop"
+    assert not (tmp_path / "n.md").exists()
+
+
+def test_planner_defaults_to_the_guide_head_model() -> None:
+    assert planner_head({}) is None
+    assert (
+        planner_head({"GUIDE_HEAD_MODEL": "google/gemini-helium"}).model == "google/gemini-helium"
+    )
+    env = {"GUIDE_HEAD_MODEL": "a", "GUIDE_HAND_PLANNER_MODEL": "b"}
+    assert planner_head(env).model == "b"

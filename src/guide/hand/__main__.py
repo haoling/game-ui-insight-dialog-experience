@@ -22,7 +22,7 @@
 - ``--url`` / GUIDE_HAND_URL: 渡されたタブのうち、URL にこの文字を含むものを使う
 - ``--open URL``: 使うタブでこの URL を開く
 - ``--background``: タブを手前に出さない
-- GUIDE_HAND_PLANNER_MODEL: ``run`` の頭(計画する賢いVLM)。空なら手のモデルが兼ねる
+- GUIDE_HAND_PLANNER_MODEL: ``run`` の頭(計画する賢いVLM)。空なら GUIDE の頭(GUIDE_HEAD_MODEL)
 - GUIDE_HAND_MODEL: ``run`` の手(期待どおりか確かめる安いVLM。空なら GUIDE_OBSERVER_MODEL)
 - GUIDE_HAND_GROUNDER_MODEL: ``run`` の座標係(推奨は bytedance/ui-tars-1.5-7b など、
   場所の特定に強くしたモデル。空ならマスの真ん中を押す)。表に無いモデルは
@@ -104,6 +104,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--log-dir", type=Path, default=Path("runs"), help="1回ごとの記録の置き場")
     run.add_argument("--planner", default=None, help="GUIDE_HAND_PLANNER_MODEL の代わり")
+    run.add_argument(
+        "--notes",
+        type=Path,
+        default=None,
+        help="本人から教わったことのメモ(既定 hand-notes/<ゲームのホスト名>.md)",
+    )
     run.add_argument("--model", default=None, help="GUIDE_HAND_MODEL の代わり")
     run.add_argument("--grounder", default=None, help="GUIDE_HAND_GROUNDER_MODEL の代わり")
     run.add_argument(
@@ -234,11 +240,70 @@ async def _record(game: Any, args: argparse.Namespace, recorder_cls: Any) -> Non
     print(f"{recorder.steps} 手を記録しました: {args.out / 'steps.jsonl'}")
 
 
+def _notes_path(frame_url: str) -> Path:
+    """ゲームごとのメモの既定の置き場(ゲーム本体の iframe のホスト名ごと)。"""
+    from urllib.parse import urlsplit
+
+    host = urlsplit(frame_url).hostname or "game"
+    return Path(os.environ.get("GUIDE_HAND_NOTES_DIR") or "hand-notes") / f"{host}.md"
+
+
+class _Terminal:
+    """ターミナルの入力を1行ずつ受ける。聞いている間は答え、それ以外の行は on_idle_line へ。"""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        import threading
+
+        self.loop = loop
+        self.answers: asyncio.Queue[str] | None = None
+        self.on_idle_line: Any = None
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        for line in sys.stdin:
+            self.loop.call_soon_threadsafe(self._line, line.rstrip("\r\n"))
+
+    def _line(self, line: str) -> None:
+        if self.answers is not None:
+            self.answers.put_nowait(line)
+        elif self.on_idle_line is not None:
+            self.on_idle_line()
+
+    async def ask(self, question: str, timeout: float) -> str | None:
+        print(f"  ❓ {question}")
+        print("     答えを入力して Enter(空のまま Enter で答えない)")
+        self.answers = asyncio.Queue()
+        try:
+            return await asyncio.wait_for(self.answers.get(), timeout)
+        except TimeoutError:
+            return None
+        finally:
+            self.answers = None
+
+
+class _TerminalHuman:
+    """ゲームの画面で押してもらうのは ClickWatcher、文で答えてもらうのはターミナル。"""
+
+    def __init__(self, watcher: Any, terminal: _Terminal) -> None:
+        self.watcher = watcher
+        self.terminal = terminal
+
+    def clear(self) -> None:
+        self.watcher.clear()
+
+    async def wait_click(self, timeout: float) -> tuple[float, float] | None:
+        return await self.watcher.wait_click(timeout)
+
+    async def answer(self, question: str, timeout: float) -> str | None:
+        return await self.terminal.ask(question, timeout)
+
+
 async def _operate(game: Any, args: argparse.Namespace) -> int:
     from datetime import datetime
 
     from guide.hand.operator import (
         Limits,
+        Notes,
         Operator,
         grounder_from_env,
         load_examples,
@@ -257,6 +322,9 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
 
     def show(rec: dict[str, Any]) -> None:
         cost = f" ${rec['cost']:.4f}" if isinstance(rec.get("cost"), int | float) else ""
+        if rec["kind"] == "ask":
+            print(f"📝 覚えた: {rec['lesson']}")
+            return
         if rec["kind"] == "plan":
             print(f"🧠 計画{rec['plan']}: [{rec['screen']}] {rec['situation']}")
             for i, st in enumerate(rec["steps"], 1):
@@ -278,12 +346,14 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
             f"  {result} {note}{cost}"
         )
 
-    human = None
-    if args.dry_run:
-        from guide.hand.browser import ClickWatcher
+    from guide.hand.browser import ClickWatcher
 
-        human = ClickWatcher(game)
-        await human.start()
+    loop = asyncio.get_running_loop()
+    terminal = _Terminal(loop)
+    human = _TerminalHuman(ClickWatcher(game), terminal)
+    await human.watcher.start()
+    notes_path = args.notes or _notes_path(game.frame.url)
+    notes = Notes(notes_path)
 
     def instruct(text: str) -> None:
         print(f"  👉 {text}")
@@ -298,6 +368,7 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
         limits=Limits(max_steps=args.max_steps, max_cost=args.max_cost),
         dry_run=args.dry_run,
         human=human,
+        notes=notes,
         on_instruct=instruct,
         log_dir=log_dir,
         on_step=show,
@@ -307,14 +378,12 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
     )
     brain = planner.model if planner else f"{head.model}(手と兼用)"
     print(f"頭: {brain}  手: {head.model}  座標係: {ground}")
-    print(f"見本 {len(examples)} 枚  記録 {log_dir}")
+    print(f"見本 {len(examples)} 枚  メモ {notes_path}  記録 {log_dir}")
     print("止めるときは Ctrl+C か Enter")
-    loop = asyncio.get_running_loop()
     task = asyncio.create_task(operator.run())
     with contextlib.suppress(NotImplementedError):
         loop.add_signal_handler(signal.SIGINT, task.cancel)
-    waiter = loop.run_in_executor(None, sys.stdin.readline)
-    waiter.add_done_callback(lambda _f: loop.call_soon_threadsafe(task.cancel))
+    terminal.on_idle_line = task.cancel  # 聞かれていないときの Enter は「止めて」
     try:
         outcome = await task
     except asyncio.CancelledError:
