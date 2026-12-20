@@ -135,7 +135,9 @@ class FakePlayer:
 def sent(plugin: Plugin) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     while not plugin._queue.empty():  # pyright: ignore[reportPrivateUsage]
-        out.append(plugin._queue.get_nowait())  # pyright: ignore[reportPrivateUsage]
+        msg = plugin._queue.get_nowait()  # pyright: ignore[reportPrivateUsage]
+        assert isinstance(msg, dict)
+        out.append(msg)
     return out
 
 

@@ -89,7 +89,8 @@ class Plugin:
         self._on_stop: Callable[[int | None], Any] | None = None
         self._speak_sessions: dict[int, str] = {}
         """読み上げ中の発話 → その tts.play が来たセッション(tts.done はそこへ返す)。"""
-        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_max)
+        self._on_heard: Callable[[dict[str, Any]], Any] | None = None
+        self._queue: asyncio.Queue[dict[str, Any] | bytes] = asyncio.Queue(maxsize=queue_max)
         self.connected = asyncio.Event()
 
     # ---- 名乗る中身 ------------------------------------------------------
@@ -143,6 +144,30 @@ class Plugin:
             msg["session_id"] = sid
         self._put(msg)
 
+    def on_heard(self, fn: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], Any]:
+        """耳として、聞き取った結果(stt.final の payload)を受け取る。これを付けると ear を名乗る。
+
+        payload は text(聞き取った文字。空なら聞き取れなかった)と、error / skipped など。
+        """
+        self._on_heard = fn
+        return fn
+
+    def ptt_down(self, rate: int = 16000) -> None:
+        """押して話し始めた。このあと audio() で送る音を、神経が1つの発話としてためる。"""
+        self._put({"type": "ptt.down", "payload": {"origin": "ptt", "audio": {"rate": rate}}})
+
+    def ptt_up(self) -> None:
+        """離した。神経がためた音を聞き取って stt.final にする。"""
+        self._put({"type": "ptt.up", "payload": {"origin": "ptt"}})
+
+    def audio(self, pcm: bytes) -> None:
+        """マイクの音(PCM 16bit リトルエンディアン、モノラル、ptt_down の rate)を送る。
+
+        つながっていないときは捨てる(後から古い声を送っても意味がない)。
+        """
+        if self.connected.is_set() and pcm:
+            self._put(pcm)
+
     def on_look(self, fn: Callable[[], Any]) -> Callable[[], Any]:
         """目が「今すぐ1枚」と頼まれたとき(capture.request か頭の read_screen)。
         reason="manual" で frame を送る。目でこれを付けると、頭のツール read_screen も名乗る。"""
@@ -159,6 +184,8 @@ class Plugin:
             provides["mouth"] = True
         if self.eye is not None:
             provides["eye"] = {"label": self.eye}
+        if self._on_heard is not None:
+            provides["ear"] = True
         tools = [
             {"name": t.name, "description": t.description, "parameters": t.parameters}
             for t in self._tools.values()
@@ -219,8 +246,9 @@ class Plugin:
             msg["correlation_id"], self._look_for = self._look_for, None  # read_screen への答え
         self._put(msg)
 
-    def _put(self, msg: dict[str, Any]) -> None:
-        msg.setdefault("session_id", self.session)
+    def _put(self, msg: dict[str, Any] | bytes) -> None:
+        if isinstance(msg, dict):
+            msg.setdefault("session_id", self.session)
         if self._queue.full():
             self._queue.get_nowait()  # 感覚器は「今」が分かればよい。古いものから捨てる
         self._queue.put_nowait(msg)
@@ -243,7 +271,10 @@ class Plugin:
                     try:
                         while True:
                             msg = await self._queue.get()
-                            await ws.send(json.dumps(msg, ensure_ascii=False))
+                            if isinstance(msg, bytes):
+                                await ws.send(msg)  # 耳の音はバイナリで
+                            else:
+                                await ws.send(json.dumps(msg, ensure_ascii=False))
                     finally:
                         self.connected.clear()
                         reader.cancel()
@@ -292,6 +323,10 @@ class Plugin:
                     if self._on_stop is not None:
                         utt = cast(dict[str, Any], e.get("payload") or {}).get("utterance_id")
                         await _maybe_await(self._on_stop(None if utt is None else int(utt)))
+                case "stt.final":
+                    if self._on_heard is not None:
+                        heard = cast(dict[str, Any], e.get("payload") or {})
+                        await _maybe_await(self._on_heard(heard))
                 case "capture.request":
                     if self._on_look is not None:
                         await _maybe_await(self._on_look())

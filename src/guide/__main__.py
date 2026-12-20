@@ -8,6 +8,7 @@
 - GUIDE_DEBUG(1 でダッシュボードからのイベント発行を有効にする。開発用)
 - GUIDE_TOKEN(合言葉。設定すると、知っているものだけがつなげる。別のPCからつなぐときに使う)
 - GUIDE_HEAD など頭の設定は guide.head.client.head_from_env を参照
+- GUIDE_STT など耳(声の聞き取り)の設定は guide.ear.stt.stt_from_env を参照
 - 画面の観察係と「撮ってよいか」の設定は guide.observe.config.observe_from_env を参照
 - GUIDE_GATHER_SEC(ゲームのイベントをまとめて待つ秒数。既定 3。0 ですぐ頭を呼ぶ)
 - 観察の頻度(低/高)の設定は guide.pace を参照。GUIDE_PACE=off で切り替えない(いつも高と同じ速さ)
@@ -28,6 +29,7 @@ from pathlib import Path
 import uvicorn
 
 from guide.dotenv import load_dotenv
+from guide.ear.stt import stt_from_env
 from guide.head import PromptLayers, head_from_env
 from guide.head.prompt import DEFAULT_CHARACTER
 from guide.hub import Hub, JsonlRecorder, create_app
@@ -149,6 +151,11 @@ def main() -> None:
         log.warning("観察係なし(GUIDE_OBSERVER_MODEL が空): 画面の目のフレームは見ずに捨てます")
     else:
         log.info("観察係: %s、予算 $%.2f/時", observer_model.model, budget.per_hour)
+    stt, stt_config = stt_from_env()
+    if stt is None:
+        log.info("耳なし(GUIDE_STT=off かAPIキーなし): 声で話しかけても聞き取りません")
+    else:
+        log.info("耳: %s(%s)", stt.model, stt_config.lang or "言語は自動")
     sessions = SessionManager(
         hub,
         head,
@@ -160,6 +167,8 @@ def main() -> None:
         budget=budget,
         turn=turn_from_env(),
         pace=pace_from_env(),
+        stt=stt,
+        stt_config=stt_config,
         observer_hints=os.environ.get("GUIDE_OBSERVER_HINTS", "1").lower()
         not in ("0", "false", "no", "off"),
     )

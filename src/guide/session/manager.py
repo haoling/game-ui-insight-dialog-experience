@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from typing import Any, cast
 
+from guide.ear.stt import SttConfig, Transcriber
 from guide.head import Head, PromptLayers
 from guide.head.output import SystemRepair
 from guide.hub.core import Hub
@@ -36,8 +37,12 @@ class SessionManager:
         read_timeout: float | None = None,
         head_timeout: float | None = None,
         pace: PaceConfig | None = None,
+        stt: Transcriber | None = None,
+        stt_config: SttConfig | None = None,
     ) -> None:
         self.hub = hub
+        self.stt = stt
+        self.stt_config = stt_config
         self.head = head
         self.system_repair = system_repair
         self.layers = layers or PromptLayers()
@@ -73,6 +78,8 @@ class SessionManager:
                 turn=self.turn,
                 observer_hints=self.observer_hints,
                 pace=self.pace,
+                stt=self.stt,
+                stt_config=self.stt_config,
                 **({} if self.read_timeout is None else {"read_timeout": self.read_timeout}),
                 **({} if self.head_timeout is None else {"head_timeout": self.head_timeout}),
                 **kw,
@@ -105,6 +112,8 @@ class SessionManager:
         for s in list(self.sessions.values()):
             await s.aclose()
         self.sessions.clear()
+        if self.stt is not None:
+            await self.stt.aclose()
 
 
 def _names_mouth(env: Envelope) -> bool:

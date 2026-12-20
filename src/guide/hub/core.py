@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from guide.ear.audio import ClipStore
 from guide.hub.plugins import PluginInfo, PluginRegistry, component_of
 from guide.hub.recorder import JsonlRecorder
 from guide.protocol import Envelope
@@ -30,6 +31,8 @@ class Hub:
         self._taps: list[Tap] = []
         self.plugins = PluginRegistry()
         """つながっているプラグインの名乗り(plugin.hello)。"""
+        self.clips = ClipStore()
+        """耳から届いた、押して話しているあいだの音。"""
 
     def add_tap(self, tap: Tap) -> None:
         self._taps.append(tap)

@@ -21,6 +21,11 @@ screen = [
     "pillow>=10.4",
 ]
 
+ear = [
+    "numpy>=2.0",
+    "sounddevice>=0.4",
+]
+
 [project.scripts]
 guide-nerve = "guide.__main__:main"
 guide-eye-minecraft = "guide.eye.minecraft:main"
@@ -28,6 +33,7 @@ guide-eye-screen = "guide.eye.screen.main:main"
 guide-observe = "guide.observe.__main__:main"
 guide-launch = "guide.launch:main"
 guide-mouth = "guide.mouth.main:main"
+guide-ear = "guide.ear.main:main"
 
 [dependency-groups]
 dev = [
