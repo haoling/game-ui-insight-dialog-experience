@@ -264,6 +264,9 @@ async def test_click_watcher_waits_for_the_player(page: Page) -> None:
     assert await watcher.wait_click(0.2) is None
     await page.mouse.click(*(await game.refresh()).box.point(0.75, 0.25))
     assert await watcher.wait_click(2) == (0.75, 0.25)
+    # ドラッグも同じ割合の座標で始まる(スクロールの手)
+    await game.drag(0.2, 0.5, 0.8, 0.5)
+    assert await watcher.wait_click(2) == (pytest.approx(0.2), pytest.approx(0.5))
 
 
 async def test_wait_for_canvas_retries_until_the_game_appears(page: Page) -> None:

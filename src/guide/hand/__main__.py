@@ -22,8 +22,9 @@
 - ``--url`` / GUIDE_HAND_URL: 渡されたタブのうち、URL にこの文字を含むものを使う
 - ``--open URL``: 使うタブでこの URL を開く
 - ``--background``: タブを手前に出さない
-- GUIDE_HAND_MODEL: ``run`` の考える係(画像を読めるモデル。空なら GUIDE_OBSERVER_MODEL)
-- GUIDE_HAND_GROUNDER_MODEL: ``run`` の場所の係(推奨は bytedance/ui-tars-1.5-7b など、
+- GUIDE_HAND_PLANNER_MODEL: ``run`` の頭(計画する賢いVLM)。空なら手のモデルが兼ねる
+- GUIDE_HAND_MODEL: ``run`` の手(期待どおりか確かめる安いVLM。空なら GUIDE_OBSERVER_MODEL)
+- GUIDE_HAND_GROUNDER_MODEL: ``run`` の座標係(推奨は bytedance/ui-tars-1.5-7b など、
   場所の特定に強くしたモデル。空ならマスの真ん中を押す)。表に無いモデルは
   GUIDE_HAND_GROUNDER_COORDS(pixel / ratio / thousand)で座標の書き方を選ぶ
 - 接続先とキーは頭と同じ(GUIDE_HEAD_BASE_URL、GUIDE_HEAD_API_KEY)
@@ -94,7 +95,7 @@ def _parser() -> argparse.ArgumentParser:
         default=[],
         help="本人の記録(record のフォルダ)。似た画面で押した場所を見本に見せる。複数可",
     )
-    run.add_argument("--max-steps", type=int, default=40)
+    run.add_argument("--max-steps", type=int, default=60)
     run.add_argument("--max-cost", type=float, default=0.30, help="実費の上限(ドル)")
     run.add_argument(
         "--dry-run",
@@ -102,6 +103,7 @@ def _parser() -> argparse.ArgumentParser:
         help="AIは押さず「〜を押して」と指示する。本人が押したら次の手へ(押した場所も記録)",
     )
     run.add_argument("--log-dir", type=Path, default=Path("runs"), help="1回ごとの記録の置き場")
+    run.add_argument("--planner", default=None, help="GUIDE_HAND_PLANNER_MODEL の代わり")
     run.add_argument("--model", default=None, help="GUIDE_HAND_MODEL の代わり")
     run.add_argument("--grounder", default=None, help="GUIDE_HAND_GROUNDER_MODEL の代わり")
     run.add_argument(
@@ -241,9 +243,11 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
         grounder_from_env,
         load_examples,
         operator_head,
+        planner_head,
     )
 
     head = operator_head(os.environ, model=args.model)
+    planner = planner_head(os.environ, model=args.planner)
     grounder = grounder_from_env(os.environ, model=args.grounder, coords=args.grounder_coords)
     if head is None:
         print("GUIDE_HAND_MODEL(か GUIDE_OBSERVER_MODEL)に画像を読めるモデルを書いてください")
@@ -251,22 +255,27 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
     examples = [e for folder in args.examples for e in load_examples(folder)]
     log_dir = args.log_dir / datetime.now().strftime("%Y%m%d-%H%M%S")
 
-    def show(step: dict[str, Any]) -> None:
+    def show(rec: dict[str, Any]) -> None:
+        cost = f" ${rec['cost']:.4f}" if isinstance(rec.get("cost"), int | float) else ""
+        if rec["kind"] == "plan":
+            print(f"🧠 計画{rec['plan']}: [{rec['screen']}] {rec['situation']}")
+            for i, st in enumerate(rec["steps"], 1):
+                to = f"→{st['to_cell']}" if st.get("to_cell") else ""
+                print(f"     {i}. {st['action']} {st['cell']}{to} {st['target']} … {st['expect']}")
+            print(f"     {rec['status']} … {rec['reason']}  ({rec['ms']}ms{cost})")
+            return
         where = ""
-        if step["action"] == "tap":
-            where = f" {step['cell']} {step['target']}"
-            if step.get("x") is not None:
-                where += f" → ({step['x']:.3f}, {step['y']:.3f})"
-            ground: dict[str, Any] = step.get("ground") or {}
-            mine: dict[str, Any] = step.get("human") or {}
-            if mine:
-                where += f"  本人: {mine['cell']}(AIの狙いから {mine['off_px']}px)"
-            if ground and step.get("x") is None:
-                where += f" → 場所の係: 押さない({ground.get('off') or '見つからない'})"
-        cost = f" ${step['cost']:.4f}" if isinstance(step.get("cost"), int | float) else ""
+        if rec.get("x") is not None:
+            where = f" → ({rec['x']:.3f}, {rec['y']:.3f})"
+        mine: dict[str, Any] = rec.get("human") or {}
+        if mine:
+            where += f"  本人: {mine['cell']}(AIの狙いから {mine['off_px']}px)"
+        result = "✓" if rec.get("ok") else "✗"
+        check: dict[str, Any] = rec.get("check") or {}
+        note = str(check.get("note") or rec.get("note") or "")
         print(
-            f"  {step['step']:3d}手目: [{step['screen']}] {step['action']}{where}"
-            f"  … {step['reason']}  ({step['ms']}ms{cost})"
+            f"  ✋ {rec['index']} {rec['action']} {rec['cell']} {rec['target']}{where}"
+            f"  {result} {note}{cost}"
         )
 
     human = None
@@ -282,6 +291,7 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
     operator = Operator(
         screen=game,
         asker=head,
+        planner=planner,
         goal=args.goal,
         grounder=grounder,
         examples=examples,
@@ -295,7 +305,9 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
     ground = (
         f"{grounder.asker.model}({grounder.style.name}の流儀)" if grounder else "なし(マスの真ん中)"
     )
-    print(f"考える係: {head.model}  場所の係: {ground}  見本 {len(examples)} 枚  記録 {log_dir}")
+    brain = planner.model if planner else f"{head.model}(手と兼用)"
+    print(f"頭: {brain}  手: {head.model}  座標係: {ground}")
+    print(f"見本 {len(examples)} 枚  記録 {log_dir}")
     print("止めるときは Ctrl+C か Enter")
     loop = asyncio.get_running_loop()
     task = asyncio.create_task(operator.run())
@@ -310,7 +322,8 @@ async def _operate(game: Any, args: argparse.Namespace) -> int:
         return 130
     print(
         f"結果: {outcome.status} … {outcome.message}\n"
-        f"{outcome.steps} 手 / ${outcome.cost:.4f} / {outcome.seconds:.0f}秒"
+        f"計画 {outcome.plans} 回 / {outcome.steps} 手 / ${outcome.cost:.4f}"
+        f" / {outcome.seconds:.0f}秒"
         f" / 記録 {outcome.log_dir}"
     )
     return 0 if outcome.status in ("done", "dry_run") else 1

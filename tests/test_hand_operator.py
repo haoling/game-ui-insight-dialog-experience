@@ -17,9 +17,9 @@ from PIL import Image, ImageDraw
 
 from guide.hand.ground import Grid, Grounder, read_point, style_for, to_ratio
 from guide.hand.operator import (
-    Decision,
     Limits,
     Operator,
+    Plan,
     difference,
     load_examples,
     nearest,
@@ -36,9 +36,17 @@ def picture(color: tuple[int, int, int], box: tuple[int, int, int, int] | None =
     return buf.getvalue()
 
 
+# 掘り出し物の一括購入をまねた偽のゲーム(320x180、マス目は 16x9)
 HOME = picture((20, 40, 160))
-BONUS = picture((160, 40, 20), (100, 60, 220, 120))
-SHOP = picture((20, 140, 40))
+SHOP_OFF = picture((160, 40, 20))
+SHOP_ON = picture((160, 40, 20), (10, 140, 70, 160))
+SHOP_SELECTED = picture((160, 40, 20), (30, 30, 100, 80))
+BOUGHT = picture((20, 140, 40))
+
+R_DIG = (0.70, 0.78, 0.85, 0.90)  # M8: 掘り出し物
+R_SWITCH = (0.05, 0.78, 0.20, 0.90)  # B8: 一括購入
+R_ITEM = (0.10, 0.20, 0.30, 0.40)  # C3: 品物
+R_BUY = (0.80, 0.78, 0.95, 0.90)  # O8: 購入(品物を選ぶまで灰色)
 
 
 @dataclass
@@ -49,6 +57,9 @@ class FakeScreen:
     moves: dict[str, list[tuple[tuple[float, float, float, float], str]]]
     current: str
     clicks: list[tuple[float, float]] = field(default_factory=list[tuple[float, float]])
+    drags: list[tuple[float, float, float, float]] = field(
+        default_factory=list[tuple[float, float, float, float]]
+    )
 
     async def shot(self, *, quality: int = 85) -> bytes:
         return self.screens[self.current]
@@ -58,7 +69,30 @@ class FakeScreen:
         for (x0, y0, x1, y1), to in self.moves.get(self.current, []):
             if x0 <= nx <= x1 and y0 <= ny <= y1:
                 self.current = to
+                break
         return nx * 320, ny * 180
+
+    async def drag(self, nx0: float, ny0: float, nx1: float, ny1: float) -> None:
+        self.drags.append((nx0, ny0, nx1, ny1))
+
+
+def game() -> FakeScreen:
+    return FakeScreen(
+        screens={
+            "home": HOME,
+            "off": SHOP_OFF,
+            "on": SHOP_ON,
+            "selected": SHOP_SELECTED,
+            "bought": BOUGHT,
+        },
+        moves={
+            "home": [(R_DIG, "off")],
+            "off": [(R_SWITCH, "on")],
+            "on": [(R_ITEM, "selected")],
+            "selected": [(R_BUY, "bought")],
+        },
+        current="home",
+    )
 
 
 @dataclass
@@ -72,6 +106,7 @@ class Reply:
 class ScriptedAsker:
     answers: list[dict[str, Any]]
     model: str = "fake-vlm"
+    cost: float = 0.001
     calls: list[tuple[list[Mapping[str, Any]], list[str]]] = field(
         default_factory=list[tuple[list[Mapping[str, Any]], list[str]]]
     )
@@ -85,63 +120,89 @@ class ScriptedAsker:
     ) -> Reply:
         self.calls.append((list(messages), list(images)))
         answer = self.answers[min(len(self.calls) - 1, len(self.answers) - 1)]
-        return Reply(json.dumps(answer, ensure_ascii=False), {"cost": 0.001})
+        return Reply(json.dumps(answer, ensure_ascii=False), {"cost": self.cost})
+
+    def prompt(self, i: int) -> str:
+        return str(self.calls[i][0][-1]["content"])
+
+
+def checker(*answers: dict[str, Any]) -> ScriptedAsker:
+    return ScriptedAsker(list(answers) or [ok()], model="cheap-vlm", cost=0.0001)
+
+
+def ok(note: str = "") -> dict[str, Any]:
+    return {"ok": True, "risky": False, "note": note}
 
 
 async def no_sleep(_s: float) -> None:
     return None
 
 
-def tap(cell: str, screen: str = "", target: str = "ボタン") -> dict[str, Any]:
+def tap(cell: str, target: str = "ボタン", expect: str = "画面が変わる") -> dict[str, Any]:
+    return {"action": "tap", "target": target, "cell": cell, "expect": expect}
+
+
+def plan(*steps: dict[str, Any], screen: str = "", status: str = "plan") -> dict[str, Any]:
     return {
         "screen": screen,
-        "plan": "",
+        "situation": "",
         "risky": False,
-        "action": "tap",
-        "target": target,
-        "cell": cell,
-        "reason": "押す",
+        "status": status,
+        "steps": list(steps),
+        "reason": "",
     }
 
 
-GRID = Grid.for_size(320, 180)  # 16 x 9。H5 の真ん中は (0.46875, 0.5)
-H5 = (7.5 / 16, 0.5)
+def end(status: str) -> dict[str, Any]:
+    return plan(status=status) | {"reason": status}
 
 
-def end(action: str, risky: bool = False) -> dict[str, Any]:
-    return {"screen": "", "plan": "", "risky": risky, "action": action, "reason": action}
+GRID = Grid.for_size(320, 180)
+M8, B8, C3, O8 = GRID.center(12, 7), GRID.center(1, 7), GRID.center(2, 2), GRID.center(14, 7)
 
 
-def game() -> FakeScreen:
-    return FakeScreen(
-        screens={"home": HOME, "bonus": BONUS, "shop": SHOP},
-        moves={
-            "home": [((0.4, 0.4, 0.6, 0.6), "bonus"), ((0.8, 0.8, 1.0, 1.0), "shop")],
-            "bonus": [((0.3, 0.3, 0.7, 0.7), "home")],
-        },
-        current="home",
+def operator(
+    screen: FakeScreen, planner: ScriptedAsker, hand: ScriptedAsker | None = None, **kw: Any
+) -> Operator:
+    return Operator(
+        screen=screen,
+        asker=hand or checker(),
+        planner=planner,
+        goal="掘り出し物を一括購入で全部買う",
+        sleep=no_sleep,
+        **kw,
     )
 
 
-def operator(screen: FakeScreen, asker: ScriptedAsker, **kw: Any) -> Operator:
-    return Operator(screen=screen, asker=asker, goal="ボーナスを受け取る", sleep=no_sleep, **kw)
+# ---- 頭の答え ----
 
 
-def test_decision_parse_falls_back_to_stop() -> None:
+def test_plan_parse_falls_back_to_stop() -> None:
     assert (GRID.cols, GRID.rows) == (16, 9)
-    assert Decision.parse("", GRID).action == "stop"
-    assert Decision.parse("[1, 2]", GRID).action == "stop"
-    assert Decision.parse('{"action": "jump", "reason": "x"}', GRID).action == "stop"
-    off = Decision.parse('{"action": "tap", "cell": "Z12", "reason": "x"}', GRID)
-    assert off.action == "stop"
-    assert off.problem
-    ok = Decision.parse('{"action": "tap", "cell": "h-5", "risky": false}', GRID)
-    assert (ok.action, ok.cell) == ("tap", (7, 4))
+    assert Plan.parse("", GRID).status == "stop"
+    assert Plan.parse("[1, 2]", GRID).status == "stop"
+    bad = Plan.parse(json.dumps(plan(tap("Z12"))), GRID)
+    assert bad.status == "stop" and "Z12" in bad.problem
+    empty = Plan.parse(json.dumps(plan()), GRID)
+    assert empty.status == "stop" and empty.problem
+    drag = Plan.parse(
+        json.dumps(
+            plan({"action": "drag", "target": "一覧", "cell": "h7", "expect": "下が見える"})
+        ),
+        GRID,
+    )
+    assert drag.status == "stop" and "to_cell" in drag.problem
+    good = Plan.parse(
+        json.dumps(plan(tap("h-5"), {"action": "wait", "target": "", "cell": "", "expect": ""})),
+        GRID,
+    )
+    assert good.status == "plan"
+    assert [s.action for s in good.steps] == ["tap", "wait"]
+    assert good.steps[0].cell == (7, 4)
 
 
 def test_grid_labels() -> None:
-    assert GRID.label_at(*H5) == "H5"
-    assert GRID.center(7, 4) == H5
+    assert GRID.label_at(*GRID.center(7, 4)) == "H5"
     assert GRID.near((7, 4), 0.5, 0.5)
     assert not GRID.near((7, 4), 0.05, 0.05)
     assert GRID.parse("P9") == (15, 8)
@@ -166,56 +227,103 @@ def test_coordinate_styles() -> None:
     assert read_point("わかりません")[0] is False
 
 
-async def test_runs_until_done_and_logs(tmp_path: Path) -> None:
+# ---- 頭・手・座標係の流れ ----
+
+
+async def test_plans_per_screen_and_replans_when_the_button_is_grey(tmp_path: Path) -> None:
     screen = game()
-    asker = ScriptedAsker([tap("H5", "ホーム", "ボーナス"), tap("H5", "ボーナス"), end("done")])
-    outcome = await operator(screen, asker, log_dir=tmp_path / "run").run()
+    planner = ScriptedAsker(
+        [
+            plan(tap("M8", "掘り出し物"), screen="ホーム"),
+            plan(tap("B8", "一括購入"), tap("O8", "購入"), screen="掘り出し物"),
+            plan(tap("C3", "品物"), tap("O8", "購入"), screen="掘り出し物"),
+            end("done"),
+        ]
+    )
+    hand = checker()
+    outcome = await operator(screen, planner, hand, log_dir=tmp_path / "r").run()
     assert outcome.status == "done"
-    assert outcome.steps == 3
-    assert outcome.cost == pytest.approx(0.003)
-    assert screen.clicks == [H5, H5]
-    lines = (tmp_path / "run" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
-    assert [json.loads(line)["action"] for line in lines] == ["tap", "tap", "done"]
-    assert (tmp_path / "run" / "0001.jpg").exists()
-    # 2手目には「押したら画面が変わった」が伝わっている
-    second_prompt = asker.calls[1][0][1]["content"]
-    assert "画面が変わった" in second_prompt
-    assert "ボーナスを受け取る" in second_prompt
+    assert (outcome.plans, outcome.steps) == (4, 5)
+    assert screen.clicks == [M8, B8, O8, C3, O8]
+    assert screen.current == "bought"
+    # 灰色の購入を押して変わらなかったことが、次の計画に伝わる
+    assert "画面が変わらなかった" in planner.prompt(2)
+    assert "2手中1手が期待どおり" in planner.prompt(2)
+    # 手が確かめたのは画面が変わった4手だけ(変わらなかった手はモデルを呼ばない)
+    assert len(hand.calls) == 4
+    assert all(len(images) == 2 for _, images in hand.calls)
+    assert outcome.cost == pytest.approx(4 * 0.001 + 4 * 0.0001)
+    lines = [
+        json.loads(x)
+        for x in (tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [x["kind"] for x in lines] == [
+        "plan",
+        "act",
+        "plan",
+        "act",
+        "act",
+        "plan",
+        "act",
+        "act",
+        "plan",
+    ]
+    assert lines[4]["ok"] is False and lines[4]["changed"] is False
+    assert (tmp_path / "r" / "0001-plan.jpg").exists()
 
 
-async def test_risky_screen_is_never_tapped() -> None:
+async def test_unexpected_result_goes_back_to_the_planner() -> None:
     screen = game()
-    answer = tap("P9", "ショップ", "購入") | {"risky": True}
-    outcome = await operator(screen, ScriptedAsker([answer])).run()
+    planner = ScriptedAsker([plan(tap("M8"), tap("B8")), end("stop")])
+    hand = checker({"ok": False, "risky": False, "note": "お知らせが出た"})
+    outcome = await operator(screen, planner, hand).run()
+    assert outcome.status == "stop"
+    assert screen.clicks == [M8]  # 2手目は押さない
+    assert "お知らせが出た" in planner.prompt(1)
+
+
+async def test_risky_plan_is_never_tapped() -> None:
+    screen = game()
+    planner = ScriptedAsker([plan(tap("M8")) | {"risky": True}])
+    outcome = await operator(screen, planner).run()
     assert outcome.status == "risky"
     assert screen.clicks == []
 
 
-async def test_dry_run_does_not_click() -> None:
+async def test_risky_screen_found_by_the_hand_stops() -> None:
     screen = game()
-    outcome = await operator(screen, ScriptedAsker([tap("H5")]), dry_run=True).run()
-    assert outcome.status == "dry_run"
-    assert screen.clicks == []
+    planner = ScriptedAsker([plan(tap("M8"), tap("B8"))])
+    hand = checker({"ok": False, "risky": True, "note": "有償の石の確認"})
+    outcome = await operator(screen, planner, hand).run()
+    assert outcome.status == "risky"
+    assert screen.clicks == [M8]
 
 
-async def test_stops_when_tapping_changes_nothing() -> None:
+async def test_stuck_after_plans_that_do_nothing() -> None:
     screen = game()
-    asker = ScriptedAsker([tap("A1")])
-    outcome = await operator(screen, asker, limits=Limits(stuck_after=3)).run()
+    planner = ScriptedAsker([plan(tap("A1"))])
+    outcome = await operator(screen, planner, limits=Limits(stuck_after=3)).run()
     assert outcome.status == "stuck"
     assert len(screen.clicks) == 3
-    assert "画面は変わらなかった" in asker.calls[-1][0][1]["content"]
 
 
-async def test_limits_on_steps_and_cost() -> None:
-    # 押すたびに行き来して画面は変わるが、終わらない
-    asker = ScriptedAsker([tap("H5")])
-    outcome = await operator(game(), asker, limits=Limits(max_steps=5)).run()
+async def test_limits_on_plans_steps_and_cost() -> None:
+    def loop() -> FakeScreen:
+        s = game()
+        s.moves = {"home": [(R_DIG, "off")], "off": [(R_SWITCH, "home")]}
+        return s
+
+    planner = ScriptedAsker([plan(tap("M8"), tap("B8"))])
+    outcome = await operator(loop(), planner, limits=Limits(max_plans=3)).run()
+    assert (outcome.status, outcome.plans) == ("max_plans", 3)
+
+    planner = ScriptedAsker([plan(tap("M8"), tap("B8"))])
+    outcome = await operator(loop(), planner, limits=Limits(max_steps=5)).run()
     assert (outcome.status, outcome.steps) == ("max_steps", 5)
 
-    asker = ScriptedAsker([tap("H5")])
-    outcome = await operator(game(), asker, limits=Limits(max_cost=0.0025)).run()
-    assert (outcome.status, outcome.steps) == ("max_cost", 3)
+    planner = ScriptedAsker([plan(tap("M8"), tap("B8"))])
+    outcome = await operator(loop(), planner, limits=Limits(max_cost=0.0025)).run()
+    assert outcome.status == "max_cost"
 
 
 async def test_model_error_stops() -> None:
@@ -227,51 +335,45 @@ async def test_model_error_stops() -> None:
     assert outcome.status == "error"
 
 
-def write_record(folder: Path, steps: list[tuple[bytes, float, float]]) -> None:
-    folder.mkdir()
-    with (folder / "steps.jsonl").open("w", encoding="utf-8") as f:
-        for i, (image, x, y) in enumerate(steps, 1):
-            (folder / f"{i:04d}-before.jpg").write_bytes(image)
-            f.write(json.dumps({"step": i, "x": x, "y": y, "before": f"{i:04d}-before.jpg"}) + "\n")
-        f.write("壊れた行\n")
-
-
-def test_examples_nearest_screen(tmp_path: Path) -> None:
-    write_record(tmp_path / "rec", [(HOME, 0.5, 0.5), (BONUS, 0.5, 0.5), (SHOP, 0.1, 0.1)])
-    examples = load_examples(tmp_path / "rec")
-    assert len(examples) == 3
-    found = nearest(examples, thumbnail(BONUS))
-    assert found[0].before == BONUS
-    assert difference(thumbnail(HOME), thumbnail(HOME)) == 0
-    assert load_examples(tmp_path / "missing") == []
-
-
-async def test_examples_are_shown_with_current_screen_last(tmp_path: Path) -> None:
-    write_record(tmp_path / "rec", [(HOME, 0.5, 0.5)])
-    asker = ScriptedAsker([end("done")])
-    await operator(game(), asker, examples=load_examples(tmp_path / "rec")).run()
-    messages, images = asker.calls[0]
-    assert len(images) == 2
-    assert "見本1" in messages[1]["content"]
-    assert images[-1].startswith("data:image/jpeg;base64,")
-
-
-async def test_bad_cell_is_asked_again_once() -> None:
+async def test_bad_plan_is_asked_again_once() -> None:
     screen = game()
-    bad = tap("Z99")
-    asker = ScriptedAsker([bad, tap("H5"), end("done")])
-    outcome = await operator(screen, asker).run()
+    planner = ScriptedAsker([plan(tap("Z99")), plan(tap("M8")), end("done")])
+    outcome = await operator(screen, planner).run()
     assert outcome.status == "done"
-    assert screen.clicks == [H5]
-    assert outcome.steps == 2
-    retry = asker.calls[1][0]
-    assert retry[-1]["role"] == "user" and "cell" in retry[-1]["content"]
+    assert screen.clicks == [M8]
+    retry = planner.calls[1][0]
+    assert retry[-1]["role"] == "user" and "Z99" in retry[-1]["content"]
 
-    # 聞き直しても直らなければ押さずに止まる
     screen = game()
-    outcome = await operator(screen, ScriptedAsker([bad])).run()
+    outcome = await operator(screen, ScriptedAsker([plan(tap("Z99"))])).run()
     assert outcome.status == "stop"
     assert screen.clicks == []
+
+
+async def test_drag_scrolls() -> None:
+    screen = game()
+    step = {
+        "action": "drag",
+        "target": "品物の一覧",
+        "cell": "H7",
+        "to_cell": "H3",
+        "expect": "下の段が見える",
+    }
+    planner = ScriptedAsker([plan(step), end("stop")])
+    await operator(screen, planner).run()
+    assert screen.drags == [(*GRID.center(7, 6), *GRID.center(7, 2))]
+
+
+async def test_without_planner_the_hand_model_plans() -> None:
+    screen = game()
+    single = ScriptedAsker([plan(tap("M8")), ok(), end("done")])
+    op = Operator(screen=screen, asker=single, goal="x", sleep=no_sleep)
+    outcome = await op.run()
+    assert outcome.status == "done"
+    assert screen.clicks == [M8]
+
+
+# ---- 座標係 ----
 
 
 @dataclass
@@ -294,38 +396,52 @@ class TextAsker:
 
 
 async def test_grounder_gives_exact_point() -> None:
-    # UI-TARS は 28 の倍数(320x180 → 308x168)にそろえた画像の画素で答える
+    # UI-TARS は 28 の倍数(320x180 → 308x168)にそろえた画像の画素で答える。M8 の中の (0.75, 0.85)
     screen = game()
-    ground = Grounder(TextAsker(["click(start_box='(154,84)')"]), style_for("ui-tars-1.5"))
-    asker = ScriptedAsker([tap("H5", target="ボーナスのボタン"), end("done")])
-    outcome = await operator(screen, asker, grounder=ground).run()
+    ground = Grounder(TextAsker(["click(start_box='(231,143)')"]), style_for("ui-tars-1.5"))
+    planner = ScriptedAsker([plan(tap("M8", "掘り出し物のアイコン")), end("done")])
+    outcome = await operator(screen, planner, grounder=ground).run()
     assert outcome.status == "done"
-    assert screen.clicks == [(pytest.approx(0.5), pytest.approx(0.5))]
-    assert "ボーナスのボタン" in ground.asker.prompts[0]  # type: ignore[attr-defined]
-    assert outcome.cost == pytest.approx(0.0021)
+    assert screen.clicks == [(pytest.approx(0.75), pytest.approx(143 / 168))]
+    assert "掘り出し物のアイコン" in ground.asker.prompts[0]  # type: ignore[attr-defined]
 
 
-async def test_grounder_far_from_cell_is_not_tapped(tmp_path: Path) -> None:
+async def test_grounder_far_from_cell_is_confirmed_by_the_hand(tmp_path: Path) -> None:
+    # 頭のマス(A1)の読み違いでも、手が赤い丸の画面を見て「合っている」なら押す
+    screen = game()
+    ground = Grounder(TextAsker(['{"found": true, "x": 240, "y": 150}']), style_for("x", "pixel"))
+    planner = ScriptedAsker([plan(tap("A1")), end("done")])
+    hand = checker({"ok": True, "reason": "掘り出し物"}, ok())
+    outcome = await operator(screen, planner, hand, grounder=ground, log_dir=tmp_path / "r").run()
+    assert outcome.status == "done"
+    assert screen.clicks == [(0.75, 150 / 180)]
+    assert len(hand.calls[0][1]) == 1  # 確かめには赤い丸の画像1枚
+    act = json.loads((tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[1])
+    assert act["ground"]["confirm"]["ok"] is True
+
+
+async def test_grounder_far_and_wrong_goes_back_to_the_planner() -> None:
     screen = game()
     ground = Grounder(TextAsker(['{"found": true, "x": 5, "y": 5}']), style_for("x", "pixel"))
-    asker = ScriptedAsker([tap("H5")])
-    outcome = await operator(screen, asker, grounder=ground, log_dir=tmp_path / "r").run()
-    assert outcome.status == "stuck"
-    assert screen.clicks == []
-    plans = [c for c in asker.calls if len(c[0]) > 1]  # 確かめの問い合わせを除く
-    assert "A1で見つけ" in plans[-1][0][1]["content"]
-    line = json.loads((tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    assert line["ground"]["off"] == "A1" and line["x"] is None
-
-
-async def test_grounder_not_found_goes_back_to_planner() -> None:
-    screen = game()
-    ground = Grounder(TextAsker(['{"found": false}']), style_for("qwen3-vl"))
-    asker = ScriptedAsker([tap("H5"), end("stop")])
-    outcome = await operator(screen, asker, grounder=ground).run()
+    planner = ScriptedAsker([plan(tap("M8")), end("stop")])
+    hand = checker({"ok": False, "reason": "別の物"})
+    outcome = await operator(screen, planner, hand, grounder=ground).run()
     assert outcome.status == "stop"
     assert screen.clicks == []
-    assert "見つけられなかった" in asker.calls[1][0][1]["content"]
+    assert "A1で見つけた" in planner.prompt(1)
+
+
+async def test_grounder_not_found_goes_back_to_the_planner() -> None:
+    screen = game()
+    ground = Grounder(TextAsker(['{"found": false}']), style_for("qwen3-vl"))
+    planner = ScriptedAsker([plan(tap("M8")), end("stop")])
+    outcome = await operator(screen, planner, grounder=ground).run()
+    assert outcome.status == "stop"
+    assert screen.clicks == []
+    assert "見つけられなかった" in planner.prompt(1)
+
+
+# ---- 試し(本人が押す) ----
 
 
 @dataclass
@@ -346,13 +462,20 @@ class FakeHuman:
         return press
 
 
+async def test_dry_run_without_player_stops_after_the_first_plan() -> None:
+    screen = game()
+    outcome = await operator(screen, ScriptedAsker([plan(tap("M8"))]), dry_run=True).run()
+    assert outcome.status == "dry_run"
+    assert screen.clicks == []
+
+
 async def test_dry_run_asks_the_player_and_keeps_going(tmp_path: Path) -> None:
     screen = game()
-    human = FakeHuman(screen, [(0.5, 0.5), (0.05, 0.05)])
-    asker = ScriptedAsker([tap("H5", target="ボーナス"), tap("H5"), end("done")])
+    human = FakeHuman(screen, [(0.78, 0.85)])
+    planner = ScriptedAsker([plan(tap("M8", "掘り出し物", "掘り出し物の画面になる")), end("done")])
     op = operator(
         screen,
-        asker,
+        planner,
         dry_run=True,
         human=human,
         on_instruct=human.told.append,
@@ -360,39 +483,48 @@ async def test_dry_run_asks_the_player_and_keeps_going(tmp_path: Path) -> None:
     )
     outcome = await op.run()
     assert outcome.status == "done"
-    assert outcome.steps == 3
-    assert "H5 の ボーナス を押してください" in human.told[0]
-    lines = [
-        json.loads(x)
-        for x in (tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()
-    ]
-    assert lines[0]["human"] == {"x": 0.5, "y": 0.5, "cell": "I5", "match": False, "off_px": 10}
-    assert lines[1]["human"]["cell"] == "A1"
-    # 本人がAIと違う場所を押しても、画面が変わったかどうかで続ける
-    assert "画面が変わった" in asker.calls[1][0][1]["content"]
+    assert "M8の掘り出し物を押す" in human.told[0] and "掘り出し物の画面になる" in human.told[0]
+    act = json.loads((tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[1])
+    assert act["human"]["cell"] == "M8"
+    assert act["ok"] is True
 
 
 async def test_dry_run_stops_when_the_player_does_not_press() -> None:
     screen = game()
     human = FakeHuman(screen, [])
-    outcome = await operator(screen, ScriptedAsker([tap("H5")]), dry_run=True, human=human).run()
+    outcome = await operator(
+        screen, ScriptedAsker([plan(tap("M8"))]), dry_run=True, human=human
+    ).run()
     assert outcome.status == "stop"
 
 
-async def test_grounder_far_from_cell_is_confirmed_by_planner(tmp_path: Path) -> None:
-    # 考える係のマス(A1)の読み違いでも、場所の係が見つけた物を見て「合っている」なら押す
-    screen = game()
-    ground = Grounder(TextAsker(['{"found": true, "x": 160, "y": 90}']), style_for("x", "pixel"))
-    asker = ScriptedAsker([tap("A1"), {"ok": True, "reason": "ボーナスのボタン"}, end("done")])
-    outcome = await operator(screen, asker, grounder=ground, log_dir=tmp_path / "r").run()
-    assert outcome.status == "done"
-    assert screen.clicks == [(0.5, 0.5)]
-    assert len(asker.calls[1][1]) == 1  # 確かめには赤い丸の画像1枚
-    line = json.loads((tmp_path / "r" / "steps.jsonl").read_text(encoding="utf-8").splitlines()[0])
-    assert line["ground"]["confirm"]["ok"] is True
+# ---- 本人の見本 ----
 
 
-async def test_unchanged_tap_warns_the_planner() -> None:
-    asker = ScriptedAsker([tap("A1"), end("stop")])
-    await operator(game(), asker).run()
-    assert "まだ押せない状態かもしれない" in asker.calls[1][0][1]["content"]
+def write_record(folder: Path, steps: list[tuple[bytes, float, float]]) -> None:
+    folder.mkdir()
+    with (folder / "steps.jsonl").open("w", encoding="utf-8") as f:
+        for i, (image, x, y) in enumerate(steps, 1):
+            (folder / f"{i:04d}-before.jpg").write_bytes(image)
+            f.write(json.dumps({"step": i, "x": x, "y": y, "before": f"{i:04d}-before.jpg"}) + "\n")
+        f.write("壊れた行\n")
+
+
+def test_examples_nearest_screen(tmp_path: Path) -> None:
+    write_record(tmp_path / "rec", [(HOME, 0.78, 0.85), (SHOP_OFF, 0.1, 0.85), (BOUGHT, 0.1, 0.1)])
+    examples = load_examples(tmp_path / "rec")
+    assert len(examples) == 3
+    found = nearest(examples, thumbnail(SHOP_OFF))
+    assert found[0].before == SHOP_OFF
+    assert difference(thumbnail(HOME), thumbnail(HOME)) == 0
+    assert load_examples(tmp_path / "missing") == []
+
+
+async def test_examples_are_shown_to_the_planner(tmp_path: Path) -> None:
+    write_record(tmp_path / "rec", [(HOME, 0.78, 0.85)])
+    planner = ScriptedAsker([end("done")])
+    await operator(game(), planner, examples=load_examples(tmp_path / "rec")).run()
+    messages, images = planner.calls[0]
+    assert len(images) == 2
+    assert "見本1" in messages[1]["content"] and "M8" in messages[1]["content"]
+    assert images[-1].startswith("data:image/jpeg;base64,")

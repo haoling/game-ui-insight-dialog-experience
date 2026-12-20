@@ -208,6 +208,20 @@ class GameCanvas:
         await self.page.mouse.click(x, y)
         return x, y
 
+    async def drag(
+        self, nx0: float, ny0: float, nx1: float, ny1: float, *, steps: int = 12
+    ) -> None:
+        """割合で指定した場所から場所へ、押したまま動かす(スクロールの代わり)。"""
+        current = await self.refresh()
+        x0, y0 = current.box.point(nx0, ny0)
+        x1, y1 = current.box.point(nx1, ny1)
+        mouse = self.page.mouse
+        await mouse.move(x0, y0)
+        await mouse.down()
+        await mouse.move(x1, y1, steps=steps)
+        await asyncio.sleep(0.15)  # 勢いでさらに流れないように、止めてから離す
+        await mouse.up()
+
     async def engines(self) -> list[str]:
         return cast(list[str], await self.frame.evaluate(_ENGINE_JS))
 
