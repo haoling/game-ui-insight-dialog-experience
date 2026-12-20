@@ -444,3 +444,19 @@ async def test_python_plugin_end_to_end(server) -> None:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+def test_plugin_task_done_queues_a_task_done_envelope() -> None:
+    p = Plugin("Consult", component="consult")
+    p.task_done("c1", {"summary": "炎が弱点"}, name="consult", asked="倒し方")
+    p.task_done("c2", ok=False, error="検索できなかった")
+    first, second = p._queue.get_nowait(), p._queue.get_nowait()
+    assert first["type"] == "task.done"
+    assert first["payload"] == {
+        "task_id": "c1",
+        "ok": True,
+        "name": "consult",
+        "asked": "倒し方",
+        "result": {"summary": "炎が弱点"},
+    }
+    assert second["payload"] == {"task_id": "c2", "ok": False, "error": "検索できなかった"}

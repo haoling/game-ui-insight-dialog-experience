@@ -252,6 +252,24 @@ uv run --extra screen guide-observe tests/fixtures/minecraft/screens --title "Mi
 | `GUIDE_PACE_HIGH_MINUTES` | `10` | high が自動で low に戻るまでの既定の分(最長30) |
 | `GUIDE_GATHER_SEC` | `3` | ゲームのイベントが来てから何秒待ち、同じ頃のイベントとまとめて頭を呼ぶか(`0` ですぐ呼ぶ) |
 
+## 攻略の相談役(作戦係・調査係)
+
+「このボスどう倒したらいい?」と聞くと、頭が相談役(`guide-consult`)に頼み、1〜2分後に出典付きの答えを必ず伝えます。作戦係(賢いモデル)が何を調べるかを決め、調査係(安いモデル+OpenRouter の検索ツール)が攻略サイトを調べて `knowledge/<ゲーム名>/<話題>.md` にメモを残します。同じ話題は30日はメモから答え、検索しません。検索も頭と同じ OpenRouter のキーで行います(exa なら1回 $0.007)。
+
+```powershell
+uv run guide-consult                                       # 神経につなぐ(ランチャーでは GUIDE_HEAD=openai のとき既定で起動)
+uv run guide-consult --ask "〇〇の倒し方" --game "エンドフィールド"   # 神経につながず1回だけ答える
+```
+
+| 変数 | 既定 | 内容 |
+| --- | --- | --- |
+| `GUIDE_STRATEGY_MODEL` | 頭のモデル | 作戦係のモデル |
+| `GUIDE_STRATEGY_REASONING` | `low` | 作戦係の考える量 |
+| `GUIDE_RESEARCH_MODEL` | 観察係のモデル | 調査係のモデル |
+| `GUIDE_RESEARCH_ENGINE` | `exa` | OpenRouter の検索エンジン(`parallel` / `perplexity` / `native` など) |
+| `GUIDE_CONSULT_BUDGET` | `0.20` | 相談1回の上限(ドル)。超えたらそれ以上調べない |
+| `GUIDE_KNOWLEDGE_DIR` | `knowledge` | 知識メモの置き場所(人が開いて直してもよい) |
+
 ## 手の試作(本人のChromeのゲームを撮る・押す)
 
 ブラウザやゲームを操作する「手」の試作です。いつもの Chrome に [Playwright Extension](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)(Microsoft)を入れておくと、`guide-hand` がその拡張を通してつなぎ、渡したタブのゲーム画面(いちばん大きい `canvas`)を見つけます。DMM のブラウザゲームのように、ゲームが別ドメインの iframe の中にあっても届きます。まだ神経にはつながりません。
