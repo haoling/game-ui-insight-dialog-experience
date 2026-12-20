@@ -134,14 +134,15 @@ async function readAloud(text, signal) {
   }
 }
 
-function send(msg) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({...msg, session_id: session}));
+function send(msg, sid) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({...msg, session_id: sid || session}));
 }
-function done(utt, interrupted) {
-  send({type: "tts.done", payload: {utterance_id: utt, interrupted}});
+// tts.done は tts.play が来たセッションに返す(このページのつなぎ先のセッションとは限らない)
+function done(utt, interrupted, sid) {
+  send({type: "tts.done", payload: {utterance_id: utt, interrupted}}, sid);
 }
 
-async function speak(utt, text) {
+async function speak(utt, text, sid) {
   if (current) current.abort.abort();
   const mine = {utt, abort: new AbortController()};
   current = mine;
@@ -155,7 +156,7 @@ async function speak(utt, text) {
     if (e.name === "AbortError") interrupted = true;
     else $("error").textContent = e.message;
   } finally {
-    if (utt !== null) done(utt, interrupted);  // 返さないと会話が先に進まない
+    if (utt !== null) done(utt, interrupted, sid);  // 返さないと会話が先に進まない
     if (current === mine) { current = null; showNow(""); }
   }
 }
@@ -182,7 +183,7 @@ function connect() {
     let env; try { env = JSON.parse(ev.data); } catch (_) { return; }
     if (env.error) { $("error").textContent = "神経に断られました: " + JSON.stringify(env.detail || env.error).slice(0, 200); return; }
     const p = env.payload || {};
-    if (env.type === "tts.play") speak(p.utterance_id, String(p.text || ""));
+    if (env.type === "tts.play") speak(p.utterance_id, String(p.text || ""), env.session_id);
     else if (env.type === "tts.stop") stop(p.utterance_id);
   };
   ws.onclose = () => {

@@ -217,3 +217,35 @@ def test_chunks_split_on_fullwidth_marks() -> None:
         "夜はゾンビが出やすいです\uff01",
         "ベッドで寝て朝を待ちましょう\uff1f",
     ]
+
+
+async def test_tts_done_goes_back_to_the_session_of_tts_play() -> None:
+    engine = FakeEngine()
+    plugin, mouth = make(engine, FakePlayer(engine))  # このプラグインのセッションは main
+
+    class FakeWs:
+        def __aiter__(self) -> FakeWs:
+            self.sent = False
+            return self
+
+        async def __anext__(self) -> str:
+            if self.sent:
+                raise StopAsyncIteration
+            self.sent = True
+            return json.dumps(
+                {
+                    "type": "tts.play",
+                    "session_id": "other",
+                    "payload": {"utterance_id": 5, "text": "べつのセッションの返事です。"},
+                }
+            )
+
+    await plugin._read(FakeWs())  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+    await mouth.wait()
+    assert sent(plugin) == [
+        {
+            "type": "tts.done",
+            "payload": {"utterance_id": 5, "interrupted": False},
+            "session_id": "other",
+        }
+    ]

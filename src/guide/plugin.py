@@ -87,6 +87,8 @@ class Plugin:
         次の manual の frame に付けて返す。"""
         self._on_speak: Callable[[int, str], Any] | None = None
         self._on_stop: Callable[[int | None], Any] | None = None
+        self._speak_sessions: dict[int, str] = {}
+        """読み上げ中の発話 → その tts.play が来たセッション(tts.done はそこへ返す)。"""
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=queue_max)
         self.connected = asyncio.Event()
 
@@ -132,12 +134,14 @@ class Plugin:
         return fn
 
     def speak_done(self, utterance_id: int, interrupted: bool = False) -> None:
-        self._put(
-            {
-                "type": "tts.done",
-                "payload": {"utterance_id": utterance_id, "interrupted": interrupted},
-            }
-        )
+        msg: dict[str, Any] = {
+            "type": "tts.done",
+            "payload": {"utterance_id": utterance_id, "interrupted": interrupted},
+        }
+        sid = self._speak_sessions.pop(utterance_id, None)
+        if sid:
+            msg["session_id"] = sid
+        self._put(msg)
 
     def on_look(self, fn: Callable[[], Any]) -> Callable[[], Any]:
         """目が「今すぐ1枚」と頼まれたとき(capture.request か頭の read_screen)。
@@ -278,7 +282,10 @@ class Plugin:
                     p = cast(dict[str, Any], e.get("payload") or {})
                     text = str(p.get("text", ""))
                     if self._on_speak is not None:
-                        await _maybe_await(self._on_speak(int(p.get("utterance_id", -1)), text))
+                        utt = int(p.get("utterance_id", -1))
+                        if e.get("session_id"):
+                            self._speak_sessions[utt] = str(e["session_id"])
+                        await _maybe_await(self._on_speak(utt, text))
                     elif self._on_say is not None:
                         await _maybe_await(self._on_say(text))
                 case "tts.stop":
